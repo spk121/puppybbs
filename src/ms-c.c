@@ -145,7 +145,8 @@ static int devname(char *name)
 }
 
 /* Return true if this name is not OK as a plain file name: empty, a
-directory or path ("..", "/etc/passwd", "C:\\" ...), control characters,
+directory or path ("..", "/etc/passwd", "C:\\" ...), longer than 8.3,
+wildcards (including [...], which fnmatch() would expand), control characters,
 device names, one of Puppy's own files, or something that exists but
 isn't a regular file. */
 
@@ -156,10 +157,11 @@ int badname(char *name)
 
 	if (*name == '\0') return(1);
 	if (*name == '.') return(1);		/* directory, hidden */
+	if (strlen(name) > 12) return(1);	/* 8.3: _find() can't see it */
 	for (p= name; *p; p++) {
 		if ((*p == '/') || (*p == '\\') || (*p == ':')) return(1);
 		if (((unsigned char) *p < ' ') || ((unsigned char) *p >= 0x7f)) return(1);
-		if (strchr("*?\"<>|", *p)) return(1);	/* wildcards etc */
+		if (strchr("*?[]\"<>|", *p)) return(1);	/* wildcards etc */
 	}
 	if (devname(name)) return(1);
 	if (strncasecmp(name,"PUPPY.",6) == 0) return(1);

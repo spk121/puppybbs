@@ -371,6 +371,18 @@ static HANDLE data_ev = NULL;		/* set when raw data is waiting */
 static CRITICAL_SECTION cs;		/* guards the raw buffer */
 static int cs_ok;
 
+/* A caller who stops reading mustn't hang us (and keep the line busy)
+forever. Sockets get a send timeout. Console and pipe writes have none,
+so a watchdog thread cancels a WriteFile() that takes over 30 seconds. */
+
+#define WRITE_TIMEOUT 30000
+
+static HANDLE writer = NULL;		/* thread doing the writes */
+static HANDLE watchdog = NULL;		/* the watchdog thread */
+static HANDLE watchdog_stop = NULL;	/* tells it to quit */
+static volatile LONG write_busy;	/* 1 == a WriteFile() is going */
+static volatile LONG write_start;	/* GetTickCount() when it started */
+
 static unsigned char rbuf[4096];	/* raw bytes from the reader */
 static unsigned rhead, rtail;
 
@@ -417,6 +429,17 @@ static unsigned __stdcall reader_main(void *arg)
 	return 0;
 }
 
+static unsigned __stdcall watchdog_main(void *arg)
+{
+	(void) arg;
+	while (WaitForSingleObject(watchdog_stop, 1000) != WAIT_OBJECT_0) {
+		if (write_busy &&
+		    ((DWORD) (GetTickCount() - (DWORD) write_start) > WRITE_TIMEOUT))
+			CancelSynchronousIo(writer);	/* WriteFile() fails */
+	}
+	return 0;
+}
+
 /* Send bytes to the caller (telnet replies, output). */
 
 static void send_raw(const unsigned char *buf, size_t n)
@@ -427,7 +450,10 @@ static void send_raw(const unsigned char *buf, size_t n)
 			w = send(sock, (const char *) buf, (int) n, 0);
 		} else {
 			DWORD put = 0;
+			InterlockedExchange(&write_start, (LONG) GetTickCount());
+			InterlockedExchange(&write_busy, 1);
 			w = WriteFile(hout, buf, (DWORD) n, &put, NULL) ? (int) put : -1;
+			InterlockedExchange(&write_busy, 0);
 		}
 		if (w <= 0) {
 			InterlockedExchange(&lost, 1);
@@ -455,8 +481,10 @@ static void fill(void)
 		rtail = (rtail + 1) % sizeof(rbuf);
 	}
 	if (rtail == rhead) {
-		if (reader_eof) InterlockedExchange(&lost, 1);
-		else ResetEvent(data_ev);
+		/* Only hang up at EOF once everything before it has been
+		handed over; the next call (with nothing left) does that. */
+		if (!reader_eof) ResetEvent(data_ev);
+		else if (n == 0) InterlockedExchange(&lost, 1);
 	}
 	LeaveCriticalSection(&cs);
 
@@ -500,11 +528,13 @@ static void start(int telnet)
 void net_session_sock(uintptr_t s, int telnet)
 {
 	BOOL on = TRUE;
+	DWORD timeout = WRITE_TIMEOUT;
 
 	sock = (SOCKET) s;
 	hin = hout = INVALID_HANDLE_VALUE;
 	console_in = console_out = 0;
 	setsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, (const char *) &on, sizeof(on));
+	setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char *) &timeout, sizeof(timeout));
 	start(telnet);
 }
 
@@ -530,6 +560,15 @@ void net_session_stdio(int telnet)
 			SetConsoleMode(hout, ENABLE_PROCESSED_OUTPUT);
 	}
 	SetConsoleCtrlHandler(on_console_event, TRUE);
+
+	/* this thread does the writes; the watchdog keeps an eye on them */
+	write_busy = 0;
+	if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(),
+	    GetCurrentProcess(), &writer, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+		watchdog_stop = CreateEventA(NULL, TRUE, FALSE, NULL);
+		if (watchdog_stop)
+			watchdog = (HANDLE) _beginthreadex(NULL, 0, watchdog_main, NULL, 0, NULL);
+	}
 	start(telnet);
 }
 
@@ -582,6 +621,20 @@ void net_end(void)
 		}
 		CloseHandle(reader);
 		reader = NULL;
+	}
+	if (watchdog != NULL) {
+		SetEvent(watchdog_stop);
+		WaitForSingleObject(watchdog, 3000);
+		CloseHandle(watchdog);
+		watchdog = NULL;
+	}
+	if (watchdog_stop != NULL) {
+		CloseHandle(watchdog_stop);
+		watchdog_stop = NULL;
+	}
+	if (writer != NULL) {
+		CloseHandle(writer);
+		writer = NULL;
 	}
 	if (sock != INVALID_SOCKET) {
 		closesocket(sock);

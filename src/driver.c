@@ -382,6 +382,7 @@ void idle_wait(long ms)
 
 static int in_fd = -1;		/* caller input */
 static int out_fd = -1;		/* caller output */
+static int out_flags = -1;	/* out_fd's fcntl() flags, to restore */
 static volatile sig_atomic_t lost = 1;	/* 1 == "carrier" lost */
 
 static int tty_saved;		/* 1 == restore the tty when done */
@@ -449,6 +450,11 @@ void net_session(int infd, int outfd, int telnet)
 	sigaction(SIGTERM, &sa, NULL);
 	signal(SIGPIPE, SIG_IGN);
 
+	/* Output is non-blocking, so that a caller who stops reading
+	can't hang us: write_all() gives up on them after 30 seconds. */
+	out_flags = fcntl(out_fd, F_GETFL);
+	if (out_flags != -1) fcntl(out_fd, F_SETFL, out_flags | O_NONBLOCK);
+
 	tty_saved = 0;
 	if (isatty(in_fd) && (tcgetattr(in_fd, &tty_tios) == 0)) {
 		tty_saved = 1;
@@ -470,7 +476,7 @@ void init(void)
 static void restore_tty(void)
 {
 	if (tty_saved) {
-		tcsetattr(in_fd, TCSADRAIN, &tty_tios);
+		tcsetattr(in_fd, TCSANOW, &tty_tios);
 		tty_saved = 0;
 	}
 }
@@ -486,6 +492,10 @@ void discon(void)
 {
 	if (in_fd == -1) return;
 	restore_tty();
+	if ((out_fd != -1) && (out_flags != -1)) {
+		fcntl(out_fd, F_SETFL, out_flags);
+		out_flags = -1;
+	}
 	if (out_fd != -1) {
 		int sock = 0;
 		socklen_t len = sizeof(sock);

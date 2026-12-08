@@ -306,7 +306,10 @@ static char *process(int i, /* keyword table index */
 
 		case 2: pup.maxbaud= value; break;
 		case 3: pup.cd_bit= value; break;
-		case 4: stoupper(cp); strcpy(pup.mdmstr,cp); break;
+		case 4:
+			if (strlen(cp) >= sizeof(pup.mdmstr)) rp= "Modem string is too long";
+			else { stoupper(cp); strcpy(pup.mdmstr,cp); }
+			break;
 		case 5: pup.tries= value; break;
 		case 6: pup.connects= value; break;
 		case 7: pup.iodev= value; break;
@@ -315,7 +318,10 @@ static char *process(int i, /* keyword table index */
 		case 9: pup.id.net= value; break;
 		case 10: pup.id.zone= atoi(arg); break;
 
-		case 11: strcpy(pup.filepref,arg); break;
+		case 11:
+			if (strlen(arg) >= sizeof(pup.filepref)) rp= "File prefix is too long";
+			else strcpy(pup.filepref,arg);
+			break;
 
 		case 12: pup.messages= value; break;
 		case 13: pup.msgsize= value; break;
@@ -341,7 +347,13 @@ static char *process(int i, /* keyword table index */
 
 		case 16: pup.callsize= value; break;
 
-		case 17: cpyatm(pup.device,cp); break;	/* keep the case */
+		case 17: {			/* keep the case */
+			size_t n= 0;
+			while (cp[n] && !delim(cp[n])) n++;
+			if (n >= sizeof(pup.device)) rp= "Serial device name is too long";
+			else cpyatm(pup.device,cp);
+			break;
+		}
 	}
 	return(rp);
 }

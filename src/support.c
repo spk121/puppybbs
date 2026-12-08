@@ -190,12 +190,12 @@ Lines may end in CR LF (MSDOS) or just LF (Unix). */
 
 void dumptext(int file)
 {
-	unsigned char lastc,c,buff[512];				/* local buffering */
+	unsigned char lastc,rawc,c,buff[512];			/* local buffering */
 	int index,count;
 
 	if (file == -1) return;				/* be serious */
 
-	lastc= 0;
+	lastc= rawc= 0;
 	index= count= 0;				/* buffer is empty */
 	while (1) {
 		if (index >= count) {			/* read some if */
@@ -207,9 +207,13 @@ void dumptext(int file)
 
 		c= buff[index++];			/* get a character, */
 		if (c == LF) {				/* LF: Unix newline, */
-			if (lastc == CR) continue;	/* or end of CR LF */
+			if (rawc == CR) {		/* or end of CR LF */
+				rawc= c;
+				continue;
+			}
 			c= CR;
 		}
+		rawc= buff[index - 1];			/* (as it was in the file) */
 		if (c == CR + 128) {			/* special case soft CRs */
 			if (lastc == ' ') continue;
 			c= ' ';

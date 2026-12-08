@@ -81,7 +81,7 @@ void download()
 	}
 	cpyarg(name,getarg("File: "));		/* get the filename, */
 	if (! *name) return;			/* nothing entered */
-	name[13]= NUL;				/* max length */
+	name[12]= NUL;				/* max length, 8.3 */
 	stoupper(name);				/* upper case */
 
 	if (!okname(name)) return;		/* illegal names, */
@@ -124,7 +124,7 @@ void upload()
 
 	cpyarg(name,getarg("File: "));		/* get the filename, */
 	if (! *name) return;
-	name[13]= NUL;
+	name[12]= NUL;				/* max length, 8.3 */
 	stoupper(name);				/* make upper case */
 
 	if (!okname(name)) return;		/* device names, etc */
@@ -177,6 +177,7 @@ static int dl_check(char *name)
 		mputs("SORRY: There is no such file!\r\n");
 		return(0);
 	}
+	if (!okname(fileinfo.name)) return(0);		/* (belt and braces) */
 	strip_path(path,name);				/* real name */
 	if (strlen(path) + strlen(fileinfo.name) < SS) {
 		strcat(path,fileinfo.name);

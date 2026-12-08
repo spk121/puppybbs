@@ -375,6 +375,12 @@ static int sendfile(int file,          /* open file */
 
 	for (errors= 0; errors < 10; ) {		/* (no, not a mistake ...) */
 		i= get_buff(file,buff,128);		/* read some file data, */
+		if (i < 0) {				/* read error: */
+			xferstat(1,"Can't read the file");
+			for (i= 0; i < 8; i++) modout(CAN);	/* cancel it, so the */
+			flush(0);			/* caller doesn't keep */
+			return(XMODEM_ERROR);		/* a short file */
+		}
 		if (! i) break;				/* end of file */
 		while (i < 128) buff[i++]= 26;		/* pad last block */
 
@@ -580,22 +586,24 @@ static void sendblock(BYTE sector, int crcflag, BYTE *buffer)
 }
 
 /* Get data to send; if the diverter is on, get them from the packeter. 
-Return the number of bytes actually read. */
+Return the number of bytes actually read, 0 at EOF, -1 for a read error. */
 
 static int get_buff(int f, /* file handle, or dummy */
 	BYTE *buff,     /* buffer to put data in, */
 	int n)          /* requested byte count */
 {
-	int i;
+	int i, got;
 
-	if (diverter) while (n--) {
-		i= get_pkt();		/* get a byte from the packeter, */
-		if (i == -1) break;	/* stop if "EOF" */
-		*buff++= i;		/* stuff it */
-
-	} else n= xread(f,buff,n);	/* else from a disk file */
-
-	return((n < 0) ? 0 : n);
+	if (diverter) {
+		for (got= 0; got < n; got++) {
+			i= get_pkt();	/* get a byte from the packeter, */
+			if (i == -1) break;	/* stop if "EOF" */
+			*buff++= i;	/* stuff it */
+		}
+		return(got);
+	}
+	n= xread(f,buff,n);		/* else from a disk file */
+	return((n < 0) ? -1 : n);
 }
 
 /* Output the buffer to the disk file or unpacketer. Return the number of bytes
