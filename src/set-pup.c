@@ -33,9 +33,7 @@ static char *process(int i, char *arg, char *cp, int value);
 static char *build_sched(struct _sched *a, char *cp);
 static void clip_cmt(char *cp);
 static char rline(int file, char *buf, int len);
-static int num_args(char *s);
 static void cpyatm(char *to, char *from);
-static void cpyarg(char *to, char *from);
 static int delim(char c);
 static void stolower(char *s);
 static void stoupper(char *s);
@@ -207,6 +205,8 @@ char keyword[][KEYLEN] = {
 
 /* 16 */	"callers",
 
+/* 17 */	"serial-de",
+
 		""	/* end of list */
 };
 
@@ -219,6 +219,7 @@ static int finit(char *fn)
 	int value;		/* argument value */
 	int line;		/* line in file */
 	FLAG err;		/* error in file */
+	(void) err;
 	char *cp;
 
 	if ((xaccess(fn, 0)) == -1) {
@@ -241,7 +242,7 @@ static int finit(char *fn)
 		if (*cp == NUL) continue;		/* ignore blank lines */
 
 		if (*cp == '*') {			/* label line */
-			puts(ln); puts("\r\n");
+			printf("%s\r\n",ln);
 			continue;
 		}
 		cpyatm(word,cp);			/* the key word, */
@@ -337,6 +338,8 @@ static char *process(int i, /* keyword table index */
 			break;
 
 		case 16: pup.callsize= value; break;
+
+		case 17: cpyatm(pup.device,cp); break;	/* keep the case */
 	}
 	return(rp);
 }
@@ -345,10 +348,6 @@ static char *process(int i, /* keyword table index */
 
 static char *build_sched(struct _sched *a, char *cp)
 {
-	char buff[SS],c;
-	int n,h,m;
-	long l;
-
 	a-> hr= atoi(cp);				/* get start time, */
 	if (a-> hr > 23) return("Hour must be 0 to 23");
 	while (isdigit(*cp)) ++cp;			/* look for a colon */
@@ -383,8 +382,8 @@ static void clip_cmt(char *cp)
 	while (*cp) {
 		if (*cp == ';') {		/* search for a semicolon */
 			*cp= NUL;		/* kill it, */
-			while (delim(*--cp)) 	/* kill all delims */
-				*cp= NUL;
+			while ((cp > sp) && delim(cp[-1])) /* kill all delims */
+				*--cp= NUL;
 			break;
 		}
 		++cp;
@@ -398,7 +397,7 @@ terminated by LFs. */
 static char rline(int file, char *buf, int len)
 {
 	int i;
-	char notempty,c;
+	unsigned char notempty,c;
 
 	i= 0; notempty= 0;
 	--len;						/* compensate for added NUL */
@@ -415,20 +414,6 @@ static char rline(int file, char *buf, int len)
 	return(notempty);
 }
 
-/* Return the number of args left in the string. */
-
-static int num_args(char *s)
-{
-	int count;
-
-	count= 0;
-	s= skip_delim(s);			/* skip leading blanks, */
-	while (*s) {
-		++count;			/* count one, */
-		s= next_arg(s);			/* find next, */
-	}
-	return(count);
-}
 
 /* Return a pointer to the next argument in the string. */
 
@@ -460,17 +445,6 @@ static void cpyatm(char *to, char *from)
 	*to= '\0';
 }
 
-/* Copy the string to the destination array, stopping if we find one
-of our delimiters. */
-
-static void cpyarg(char *to, char *from)
-{
-	while (*from) {
-		if (delim(*from)) break;
-		*to++= *from++;
-	}
-	*to= '\0';
-}
 
 /* Return true if the character is a delimiter. */
 

@@ -1,4 +1,8 @@
 #pragma once
+/*
+	Compatibility shims: things the MSDOS/Lattice C library used to
+	provide, and thin wrappers around the POSIX (or Win32) file API.
+*/
 #ifdef _WIN32
 #define _CRT_SECURE_NO_WARNINGS
 #else
@@ -9,20 +13,10 @@
 #include <sys/stat.h>
 #include <stdint.h>
 
-int _ioctl(int a, int b, int c, int d);
-// int bdos(int fn);
-// int bdos2(int fn, int dx);
-
-int allmem();
-long sizmem();	/* MSDOS */
+/* Lattice's "allocate all of memory" allocator. */
+int allmem(void);
+long sizmem(void);	/* MSDOS */
 char *getmem(unsigned n);	/* MSDOS */
-
-
-void fakemodem_baud_set(unsigned b);
-void fakemodem_disconnect();
-void fakemodem_chk(const char *str);
-void fakemodem_answer();
-int fakemodem_connect_get();
 
 #ifdef _WIN32
 #define XS_IREAD (_S_IREAD)
@@ -33,20 +27,25 @@ int fakemodem_connect_get();
 #define XO_NOCTTY 0
 #define XO_NONBLOCK 0
 #else
-#define XS_IREAD (S_IREAD)
-#define XS_IWRITE (S_IWRITE)
+#define XS_IREAD (S_IRUSR | S_IRGRP | S_IROTH)
+#define XS_IWRITE (S_IWUSR)
 #define XO_CREAT (O_CREAT)
 #define XO_RDONLY (O_RDONLY)
 #define XO_RDWR (O_RDWR)
 #define XO_NOCTTY (O_NOCTTY)
 #define XO_NONBLOCK (O_NONBLOCK)
 #endif
+
+/* Permissions for files Puppy creates (uploads, file lists, etc). */
+#define XS_DEFAULT (XS_IREAD | XS_IWRITE)
+
 int xaccess(const char *filename, int how);
 int xclose(int filedes);
 int xcreat(const char *filename, int mode);
 int xopen2(const char *filename, int flags);
 int xopen3(const char *filename, int flags, int mode);
+int xopen_ci(const char *filename, int flags);
 int xread(int filedes, void *buffer, unsigned int size);
 int xwrite(int filedes, const void *buffer, unsigned int size);
 long xseek(int filedes, long offset, int origin);
-
+void xclose_all(void);

@@ -14,7 +14,7 @@ extern struct _msg *msg;	/* msg index file contents */
 
 extern FLAG test;		/* 1 == test mode, (no modem) */
 extern FLAG localin;		/* 1 == simultaneous keyboards */
-extern char lmtstate;		/* 0 - 2, caller time limit warning state */
+extern BYTE lmtstate;		/* 0 - 2, caller time limit warning state */
 extern int limit;		/* time limit in force, or 0 for no limit */
 extern int klimit;		/* download limit in force */
 
@@ -47,6 +47,5 @@ extern WORD iodev;		/* MSDOS driver: serial channel number */
 extern char *text;		/* work buffer */
 extern int textsize;		/* and its size */
 
-// extern WORD seconds,minutes,hours; /* MSDOS driver */
-
 extern jmp_buf jb;               /* non-local exit placeholder */
+extern int jb_armed;             /* 1 == jb is valid (a caller is on) */

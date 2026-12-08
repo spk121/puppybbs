@@ -33,7 +33,7 @@ index, or -1 if none. Ignore events that have already been run. */
 int til_sched(char tag, int m)
 {
 	int n,i;
-	unsigned next_time;
+	int next_time;
 	int next_event;
 
 	next_time= MINS_DAY;				/* oldest possible */
@@ -90,13 +90,15 @@ static WORD til_event(int n)
 	WORD now,start,end;
 
 	now= gtime();				/* get current time */
-	now= ((now >> 11) & 0x3f) + ((now >> 5) & 0x1f); /* in abs. minutes */
-	start= pup.sched[n].hr * 60 + pup.sched[n].min;	/* start time */
+	now= ((now >> 11) & 0x1f) * MINS_HR + ((now >> 5) & 0x3f); /* in abs. minutes */
+	start= pup.sched[n].hr * MINS_HR + pup.sched[n].min;	/* start time */
 	end= start + pup.sched[n].len;		/* when it ends */
 
 
 	if ((now >= start) && (now < end)) 	/* should be running now */
 		return(0);			/* zero mins until start ... */
+	if ((end > MINS_DAY) && (now < end - MINS_DAY))	/* past midnight */
+		return(0);
 	int tmp = (int)start - (int)now;
 	while (tmp < 0)
 		tmp += MINS_DAY;

@@ -1,7 +1,9 @@
 #include <ctype.h>
 #include <string.h>
+#include <strings.h>
 #include "ascii.h"
 #include "compat.h"
+#include "driver.h"
 #include "files.h"
 #include "modemio.h"
 #include "ms-c.h"
@@ -57,7 +59,7 @@ static int listfile()
 		mprintf("%-12s ",name);			/* display the name, */
 		makefname(buff,name);			/* make full pathname, */
 		if (getinfo(buff,0,&fileinfo)) 		/* get file information */
-			mprintf("%8lu ",fileinfo.size);
+			mprintf("%8ld ",fileinfo.size);
 		else mputs(" MISSING ");		/* cant find it */
 		mputs(cp);				/* display the comments, */
 		mputs("\r\n");
@@ -86,6 +88,7 @@ void download()
 	if (!okname(name)) return;		/* illegal names, */
 	makefname(fname,name);			/* make full filename */
 	if (!dl_check(fname)) return;		/* check limits, etc */
+						/* (and fix name case) */
 
 	while (1) {				/* how to download, */
 		c= tolower(*getarg("How to download (T=Text, X=Xmodem, CR=Quit): "));
@@ -97,7 +100,9 @@ void download()
 				mprintf("Start now, Control-C to abort\r\n");
 				filemode= XMODEM; 
 				crcmode= 1;
+				_mrawmode(1);	/* 8 bit clean */
 				fileerr(transmit(fname,text,textsize));/* do it! */
+				_mrawmode(0);
 				return;
 
 			case 't':		/* Text */
@@ -115,6 +120,7 @@ void upload()
 {
 	char name[SS];
 	char buff[SS];
+	struct _fileinfo fileinfo;
 	int f;
 
 	cpyarg(name,getarg("File: "));		/* get the filename, */
@@ -124,9 +130,8 @@ void upload()
 
 	if (!okname(name)) return;		/* device names, etc */
 	makefname(buff,name);			/* make full filename */
-	f= xopen2(buff,0);			/* make sure it does NOT */
-	if (f != -1) {				/* exist yet */
-		xclose(f);
+	if (getinfo(buff,0,&fileinfo)) {	/* make sure it does NOT */
+						/* exist yet, in any case */
 		mprintf("SORRY: \"%s\" already exists!\r\n",name);
 		return;
 	}
@@ -135,7 +140,9 @@ void upload()
 
 	filemode= XMODEM; 
 	crcmode= 1;
+	_mrawmode(1);				/* 8 bit clean */
 	f= receive(buff,text,textsize);		/* do the upload */
+	_mrawmode(0);
 	if (fileerr(f)) return;			/* stop if error */
 
 	mconflush();
@@ -157,17 +164,24 @@ void upload()
 
 /* Perform checks on the passed filename for downloading. Check time limits,
 K limits, file existence, etc. Return 0 if this file cannot/should not
-be downloaded. */
+be downloaded. The name is replaced with the file's real name, since 
+the caller may not have typed it in the right upper/lower case. */
 
 static int dl_check(char *name)
 {
 	struct _fileinfo fileinfo;
-	int n;
+	char path[SS];
+	long n;
 	int bpm;						/* blocks per minute */
 
 	if (! getinfo(name,0,&fileinfo)) {		/* get info on it */
 		mputs("SORRY: There is no such file!\r\n");
 		return(0);
+	}
+	strip_path(path,name);				/* real name */
+	if (strlen(path) + strlen(fileinfo.name) < SS) {
+		strcat(path,fileinfo.name);
+		strcpy(name,path);
 	}
 
 /* OK, I guess I ought to explain this. Download time is:
@@ -196,14 +210,15 @@ mult/div. */
 	n= fileinfo.size;			/* MSDOS, n= file size */
 	n += 127L;				/* round up, */
 	n >>= 7;				/* n= (bytes + 127) / 128 */
-	mprintf("%d blocks\r\n",n);		/* display number of blocks, */
+	mprintf("%ld blocks\r\n",n);		/* display number of blocks, */
 
 	bpm= (datarate << 2) + (datarate << 1);	/* b= baud * 6 */
+	if (bpm <= 0) bpm= 1;			/* (local login) */
 
 	n= n / bpm;  				/* time to download, */
 	++n;					/* toss in an extra */
 
-	if (limit > n) return(1);		/* return OK if less than limit */
+	if (!limit || (limit - clk_minutes() > n)) return(1); /* OK if less than time left */
 	mprintf("Pup says: \"You don't have enough time left\"\r\n");
 	return(0);
 }
@@ -212,7 +227,7 @@ mult/div. */
 
 static int okname(char *name)
 {
-	if (badname(name) || (strcmp(name,"FILES.PUP") == 0)) {
+	if (badname(name) || (strcasecmp(name,"FILES.PUP") == 0)) {
 		mputs("SORRY: That is a filename reserved for Pup\r\n");
 		return(0);
 	}

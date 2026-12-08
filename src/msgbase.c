@@ -4,6 +4,7 @@
 #include "compat.h"
 #include "msgbase.h"
 #include "modemio.h"
+#include "ms-c.h"
 #include "puppy.h"
 #include "pupmem.h"
 #include "support.h"
@@ -88,7 +89,9 @@ listhdr(n)	Displays the contents of message header #N.
 listmsg(n)	Displays the contents of the message body.
 */
 
+#if 0
 static void killmsg(int n);
+#endif
 static void writehdr(int n);
 
 /* Open the message base; open both files, load the index. */
@@ -98,7 +101,7 @@ void openmsg()
 	msgfile= xopen2("PUPPY.IDX",2);		/* open the msg base */
 	txtfile= xopen2("PUPPY.DAT",2);
 	if ((msgfile < 0) || (txtfile < 0)) {
-		printf("Message base file(s) missing!\r\n");
+		lprintf("Message base file(s) missing!\r\n");
 
 	} else xread(msgfile,msg,pup.messages * sizeof(struct _msg));
 }
@@ -174,12 +177,14 @@ int ismsg(int n, int t)
 	return(getmsg(n)-> topic & t);		/* and topics match */
 }
 
+#if 0
 /* Mark this message as deleted. */
 
 static void killmsg(int n)
 {
 	if (ismsg(n,alltopics())) getmsg(n)-> topic= 0;
 }
+#endif
 
 /* Return all possible topic bits set. */
 
@@ -240,7 +245,7 @@ the file is preallocated, we dont have to check for write errors. (right) */
 
 void savemsg(int lines)
 {
-	int n,i;
+	int n,i,len;
 	char *cp;
 	long o;
 
@@ -258,9 +263,12 @@ void savemsg(int lines)
 	xseek(txtfile,o,0);
 	for (n= i= 0; i < lines; i++) {
 		cp= &text[i * caller.cols];	/* write each line of text */
-		xwrite(txtfile,cp,strlen(cp));
-		n += strlen(cp);		/* bozo check: dont exceed max */
-		if (n >= pup.msgsize - 1) break;/* plus room for a terminator */
+		len= strlen(cp);
+		if (n + len > pup.msgsize - 1)	/* bozo check: dont exceed max */
+			len= pup.msgsize - 1 - n; /* plus room for a terminator */
+		xwrite(txtfile,cp,len);
+		n += len;
+		if (n >= pup.msgsize - 1) break;
 	}
 
 	n= pup.msgsize - n;			/* amt we need to fill out msg */
