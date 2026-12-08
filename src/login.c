@@ -1,4 +1,6 @@
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +10,7 @@
 #include "login.h"
 #include "ms-asm.h"
 #include "modemio.h"
+#include "ms-c.h"
 #include "puppy.h"
 #include "pupmem.h"
 #include "quote.h"
@@ -76,7 +79,7 @@ void login()
 			if (*cp) strcat(full_name," ");
 		}
 		if (! *full_name) continue;		/* must enter something */
-		full_name[sizeof(caller.name)]= NUL;	/* maximum length pleez */
+		full_name[sizeof(caller.name) - 1]= NUL; /* maximum length pleez */
 		if (ask(full_name)) break;		/* verify it */
 	}
 
@@ -96,6 +99,7 @@ void login()
 		stolower(caller.name);			/* for comparision. */
 		if (strcmp(caller.name,buff) == 0) {	/* if a match, */
 			mprintf("Hello again\r\n");	/* case may have changed */
+			hash= n;			/* this is their record */
 			i= 0;				/* mark as logged in */
 			break;
 		}
@@ -107,7 +111,7 @@ makes all messages newer than they are. */
 
 	if (i) {
 		cp= (char *) &caller;				/* clear the record */
-		for (i= 0; i < sizeof(struct _clr); i++) *cp++= NUL;	
+		for (i= 0; i < (int) sizeof(struct _clr); i++) *cp++= NUL;
 		caller.cols= 40; 
 		caller.lines= 24;				/* std. screen */
 		mprintf("\r\nUmm, excuse me. Would you mind coming with me. ");
@@ -121,7 +125,7 @@ makes all messages newer than they are. */
 	dspfile("welcome.pup");
 	stuff();						/* show other stuff */
 	quote();						/* do a quotation */
-	mprintf("\r\nYou are caller #%lu\r\n\r\n",++pup.callers);
+	mprintf("\r\nYou are caller #%ld\r\n\r\n",++pup.callers);
 }
 
 /* Set screen stuff. */
@@ -148,8 +152,8 @@ void stuff()
 	WORD time,date;
 
 	date= gdate(); time= gtime();			/* get time, */
-	mputs("It is now: "); mputs(str_date(date)); mputs(str_time(time)); mputs("\r\n");
-	mprintf("You have been on for %d minutes, %d left\r\n",minutes,limit - minutes);
+	mputs("It is now: "); mputs(str_date(date)); mputs(" "); mputs(str_time(time)); mputs("\r\n");
+	mprintf("You have been on for %d minutes, %d left\r\n",clk_minutes(),limit - clk_minutes());
 
 	mprintf("Topic    last read on\r\n");
 	for (i= 0; i < 16; i++) {
@@ -168,7 +172,7 @@ void openclr()
 {
 
 	clrfile= xopen2("PUPPY.CLR",2);
-	if (clrfile == -1) printf("THE CALLER FILE IS MISSING!\r\n");
+	if (clrfile == -1) lprintf("THE CALLER FILE IS MISSING!\r\n");
 	clrno= -1;
 }
 
@@ -176,10 +180,11 @@ void openclr()
 
 void closeclr()
 {
-	if (clrno) {
+	if ((clrno >= 0) && (clrfile != -1)) {	/* if someone logged in */
 		posclr(clrno);				/* position there, */
 		xwrite(clrfile,&caller,sizeof(struct _clr)); /* write it, */
 	}
+	clrno= -1;
 	if (clrfile != -1) xclose(clrfile);		/* close the file */
 	clrfile= -1;
 }

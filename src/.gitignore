@@ -1,0 +1,7 @@
+# Build output
+obj/
+puppy-serial
+puppy-net
+set-pup
+# BBS directory made by "make bbs"
+bbs/

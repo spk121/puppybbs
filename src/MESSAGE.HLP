@@ -1,0 +1,12 @@
+HELP! Reading messages
+
+CR - (just hit RETURN) Read the next message
+P - Read the previous message
+E - Enter a new message
+J - Jump to a message: T)oday, U)nread, S)earch, or a date
+T - Choose different topics
+Q - Quit back to the main command prompt
+G - Goodbye, disconnect
+
+Control-K Aborts anything!
+Control-S Pauses anything! (any other key to continue)

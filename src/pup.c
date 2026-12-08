@@ -1,5 +1,7 @@
 #ifdef _WIN32
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #endif
 #include <ctype.h>
 #include <stdlib.h>
@@ -31,6 +33,7 @@ static int msgnbr;		/* current message number */
 static WORD last_topic;		/* topic from last msg read */
 static int topic;		/* currently selected topic(s) */
 jmp_buf jb;               /* non-local exit placeholder */
+int jb_armed;             /* 1 == jb is set */
 
 static void goodbye();
 static void msg_base();
@@ -76,13 +79,15 @@ its TRUE branch, and Pup cleans up. */
 
 	if (setjmp(jb) != 0) /* set carrier loss trap */
 	{
-		printf("\r\n\r\n");		/* close up */
+		jb_armed= 0;			/* no more jumps */
+		lputs("\r\n\r\n");		/* close up */
 		closemsg();			/* close the message base, */
 		closeclr();			/* close the caller file */
 		putsys();			/* write system file */
 		close_up();			/* close aborted files */
 		return(0);			/* not TSYNC */
 	}
+	jb_armed= 1;
 	openmsg();				/* open message base, */
 	openclr();				/* open the caller file */
 	mconflush();				/* flush interrupt buffers */
@@ -179,6 +184,7 @@ static void pickmsg()
 	WORD w;
 	char *cp;
 
+	w= 0;
 	cp= getarg("Jump to message: T)oday U)nread S)earch, or enter a date: ");
 
 /* This isnt pretty, but it means we can use any single letter as a 
@@ -310,8 +316,7 @@ static int gettopic()
 			mputs("Choose one or more TOPIC numbers:\r\n");
 			for (n= 0; n < 16; n++) {	/* list them all, */
 				if (*pup.topic[n].name) 
-					//mprintf("#%d %-8s %s\r\n",n + 1,pup.topic[n].name,pup.topic[n].desc);
-					printf("#%d %-8s %s\r\n",n + 1,pup.topic[n].name,pup.topic[n].desc);
+					mprintf("#%d %-8s %s\r\n",n + 1,pup.topic[n].name,pup.topic[n].desc);
 			}
 			mprintf("#A          Choose ALL topics\r\n");
 		}
@@ -323,7 +328,7 @@ static int gettopic()
 
 			} else {			/* must be a number */
 				n= atoi(cp);
-				if ((n > 0) && (n < 16)) { /* if in range, */
+				if ((n > 0) && (n <= 16)) { /* if in range, */
 					--n;
 					if (*pup.topic[n].name) 
 						topic |= (1 << n);
@@ -374,21 +379,30 @@ static int msend()
 	char *cp;
 	int i;
 	struct _msg *msg;	/* ptr to new message */
+	struct _msg oldest;	/* the header it replaces */
 
 	msg= newmsg();				/* ptr to our new message */
+	oldest= *msg;				/* in case we cancel */
+	memset(msg,0,sizeof(*msg));
 	msg-> date= gdate();			/* get the current time, */
 	msg-> time= gtime();
 	strcpy(msg-> from,caller.name);		/* set From: */
 	mprintf("FROM: %s\r\n",caller.name);
 	input("TO: ",msg-> to,sizeof(msg-> to));
-	if (! *msg-> to) return(0);
+	if (! *msg-> to) {
+		*msg= oldest;			/* put it back */
+		return(0);
+	}
 	msg-> topic= last_topic;		/* same as previous topic */
 	if (! msg-> topic) msg-> topic= topic;	/* or a new one */
 	mputs("TOPIC:"); topics(msg-> topic); mputs("\r\n");
 	input("TITLE: ",msg-> subj,sizeof(msg-> subj));
-	if (! *msg-> subj) return(0);
+	if (! *msg-> subj) {
+		*msg= oldest;			/* put it back */
+		return(0);
+	}
 
-	cp= text; i= pup.msgsize;		/* clear out the text buffer */
+	cp= text; i= pup.msgsize + caller.cols;	/* clear out the text buffer */
 	while (i--) *cp++= NUL;
 
 	mprintf("Enter your message,\r\nControl-C or Control-K to end\r\n");
@@ -400,7 +414,11 @@ static int msend()
 		switch (tolower(*cp)) { 
 			case '?': dspfile("edit.hlp"); break;
 			case NUL: break;
-			case 'c': if (ask("Cancel this message")) return(0); break;
+			case 'c': if (ask("Cancel this message")) {
+					*msg= oldest;	/* put it back */
+					return(0);
+				}
+				break;
 			case 'a': lineno= edit(lineno); break;
 			case 'l': listhdr(oldest_msg());
 				for (i= 0; i < lineno; i++) {

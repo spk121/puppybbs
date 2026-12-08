@@ -1,4 +1,6 @@
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,9 +35,7 @@ static char *process(int i, char *arg, char *cp, int value);
 static char *build_sched(struct _sched *a, char *cp);
 static void clip_cmt(char *cp);
 static char rline(int file, char *buf, int len);
-static int num_args(char *s);
 static void cpyatm(char *to, char *from);
-static void cpyarg(char *to, char *from);
 static int delim(char c);
 static void stolower(char *s);
 static void stoupper(char *s);
@@ -207,6 +207,8 @@ char keyword[][KEYLEN] = {
 
 /* 16 */	"callers",
 
+/* 17 */	"serial-de",
+
 		""	/* end of list */
 };
 
@@ -219,6 +221,7 @@ static int finit(char *fn)
 	int value;		/* argument value */
 	int line;		/* line in file */
 	FLAG err;		/* error in file */
+	(void) err;
 	char *cp;
 
 	if ((xaccess(fn, 0)) == -1) {
@@ -241,7 +244,7 @@ static int finit(char *fn)
 		if (*cp == NUL) continue;		/* ignore blank lines */
 
 		if (*cp == '*') {			/* label line */
-			puts(ln); puts("\r\n");
+			printf("%s\r\n",ln);
 			continue;
 		}
 		cpyatm(word,cp);			/* the key word, */
@@ -303,7 +306,10 @@ static char *process(int i, /* keyword table index */
 
 		case 2: pup.maxbaud= value; break;
 		case 3: pup.cd_bit= value; break;
-		case 4: stoupper(cp); strcpy(pup.mdmstr,cp); break;
+		case 4:
+			if (strlen(cp) >= sizeof(pup.mdmstr)) rp= "Modem string is too long";
+			else { stoupper(cp); strcpy(pup.mdmstr,cp); }
+			break;
 		case 5: pup.tries= value; break;
 		case 6: pup.connects= value; break;
 		case 7: pup.iodev= value; break;
@@ -312,7 +318,10 @@ static char *process(int i, /* keyword table index */
 		case 9: pup.id.net= value; break;
 		case 10: pup.id.zone= atoi(arg); break;
 
-		case 11: strcpy(pup.filepref,arg); break;
+		case 11:
+			if (strlen(arg) >= sizeof(pup.filepref)) rp= "File prefix is too long";
+			else strcpy(pup.filepref,arg);
+			break;
 
 		case 12: pup.messages= value; break;
 		case 13: pup.msgsize= value; break;
@@ -337,6 +346,14 @@ static char *process(int i, /* keyword table index */
 			break;
 
 		case 16: pup.callsize= value; break;
+
+		case 17: {			/* keep the case */
+			size_t n= 0;
+			while (cp[n] && !delim(cp[n])) n++;
+			if (n >= sizeof(pup.device)) rp= "Serial device name is too long";
+			else cpyatm(pup.device,cp);
+			break;
+		}
 	}
 	return(rp);
 }
@@ -345,10 +362,6 @@ static char *process(int i, /* keyword table index */
 
 static char *build_sched(struct _sched *a, char *cp)
 {
-	char buff[SS],c;
-	int n,h,m;
-	long l;
-
 	a-> hr= atoi(cp);				/* get start time, */
 	if (a-> hr > 23) return("Hour must be 0 to 23");
 	while (isdigit(*cp)) ++cp;			/* look for a colon */
@@ -383,8 +396,8 @@ static void clip_cmt(char *cp)
 	while (*cp) {
 		if (*cp == ';') {		/* search for a semicolon */
 			*cp= NUL;		/* kill it, */
-			while (delim(*--cp)) 	/* kill all delims */
-				*cp= NUL;
+			while ((cp > sp) && delim(cp[-1])) /* kill all delims */
+				*--cp= NUL;
 			break;
 		}
 		++cp;
@@ -398,7 +411,7 @@ terminated by LFs. */
 static char rline(int file, char *buf, int len)
 {
 	int i;
-	char notempty,c;
+	unsigned char notempty,c;
 
 	i= 0; notempty= 0;
 	--len;						/* compensate for added NUL */
@@ -415,20 +428,6 @@ static char rline(int file, char *buf, int len)
 	return(notempty);
 }
 
-/* Return the number of args left in the string. */
-
-static int num_args(char *s)
-{
-	int count;
-
-	count= 0;
-	s= skip_delim(s);			/* skip leading blanks, */
-	while (*s) {
-		++count;			/* count one, */
-		s= next_arg(s);			/* find next, */
-	}
-	return(count);
-}
 
 /* Return a pointer to the next argument in the string. */
 
@@ -460,17 +459,6 @@ static void cpyatm(char *to, char *from)
 	*to= '\0';
 }
 
-/* Copy the string to the destination array, stopping if we find one
-of our delimiters. */
-
-static void cpyarg(char *to, char *from)
-{
-	while (*from) {
-		if (delim(*from)) break;
-		*to++= *from++;
-	}
-	*to= '\0';
-}
 
 /* Return true if the character is a delimiter. */
 

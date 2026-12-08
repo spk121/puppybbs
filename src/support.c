@@ -1,11 +1,15 @@
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include "ascii.h"
 #include "compat.h"
 #include "mdmfunc.h"
+#include "driver.h"
 #include "modemio.h"
+#include "ms-c.h"
 #include "pupmem.h"
 #include "puppy.h"
 #include "support.h"
@@ -93,8 +97,10 @@ set_nn(string,&node)
 
 */
 
+#if 0
 static int same_node(struct _node *n1, struct _node *n2);
 static void cpy_node(struct _node *d, struct _node *s);
+#endif
 
 
 /* Display the date. */
@@ -141,7 +147,7 @@ int append(char *s)
 	int h;
 
 	h= xopen2(s,2);				/* open or create the */
-	if (h == -1) h= xcreat(s,2);		/* file, if opened OK */
+	if (h == -1) h= xcreat(s,XS_DEFAULT);	/* file, if opened OK */
 	else xseek(h,0L,2);			/* seek to the end */
 	return(h);				/* handle or error */
 }
@@ -153,7 +159,7 @@ void logoff(int code, int disc)
 	limit= 0;				/* disable time limits */
 	doscode= code;				/* set result code, */
 	if (!test && disc) discon();		/* do disconnect, */
-	longjmp(jb, 1);				/* force rturn to main */
+	if (jb_armed) longjmp(jb, 1);		/* force return to main */
 }
 
 /* Copy the path prefix, append one filename from the input string. */
@@ -171,7 +177,7 @@ int dspfile(char *filename)
 {
 	int f;
 
-	f= xopen2(filename,0);
+	f= xopen_ci(filename,0);		/* any upper/lower case */
 	if (f == -1) return(0);
 	dumptext(f);
 	xclose(f);
@@ -179,26 +185,35 @@ int dspfile(char *filename)
 }
 
 /* Output the contents of a text file to the console. The handle of 
-an open file is passed. Output ceases when EOF or a Control-Z is found. */
+an open file is passed. Output ceases when EOF or a Control-Z is found.
+Lines may end in CR LF (MSDOS) or just LF (Unix). */
 
 void dumptext(int file)
 {
-	unsigned char lastc,c,buff[512];				/* local buffering */
-	unsigned index,count;
+	unsigned char lastc,rawc,c,buff[512];			/* local buffering */
+	int index,count;
 
 	if (file == -1) return;				/* be serious */
 
+	lastc= rawc= 0;
 	index= count= 0;				/* buffer is empty */
 	while (1) {
 		if (index >= count) {			/* read some if */
 			index= 0;			/* the local buffer */
 			count= xread(file,buff,sizeof(buff)); /* is empty */
 		}
-		if (! count) break;			/* stop if empty file */
+		if (count <= 0) break;			/* stop if empty file */
 		if (_abort) break;			/* stop if aborted */
 
 		c= buff[index++];			/* get a character, */
-		if (c == LF) continue;			/* ignore LFs */
+		if (c == LF) {				/* LF: Unix newline, */
+			if (rawc == CR) {		/* or end of CR LF */
+				rawc= c;
+				continue;
+			}
+			c= CR;
+		}
+		rawc= buff[index - 1];			/* (as it was in the file) */
 		if (c == CR + 128) {			/* special case soft CRs */
 			if (lastc == ' ') continue;
 			c= ' ';
@@ -220,7 +235,7 @@ void putsys()
 
 	f= xopen2("PUPPY.SYS",2);
 	if (f == -1) {
-		printf("Can't open PUPPY.SYS!\r\n");
+		lprintf("Can't open PUPPY.SYS!\r\n");
 		return;
 	}
 	xwrite(f,&pup,sizeof(struct _pup));
@@ -361,6 +376,7 @@ void stoupper(char *s)
 	}
 }
 
+#if 0	/* FidoNet, not used yet */
 /* Return true if the two nodes are the same. */
 
 static int same_node(struct _node *n1, struct _node *n2)
@@ -380,6 +396,7 @@ static void cpy_node(struct _node *d, struct _node *s)
 	d-> net= s-> net;
 	d-> number= s-> number;
 }
+#endif
 
 /* Return a pointer to a string of the zone:net/node. */
 

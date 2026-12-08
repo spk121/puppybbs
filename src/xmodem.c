@@ -1,10 +1,13 @@
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include "ascii.h"
 #include "compat.h"
+#include "driver.h"
 #include "modemio.h"
 #include "ms-asm.h"
 #include "ms-c.h"
@@ -37,20 +40,16 @@ static FLAG diverter;	/* packeter/unpacketer byte diverter */
 
 static void xmitdone(int files);
 static int getfname(char *name);
-#ifdef _WIN32
-static int getfile(HANDLE f);
-#else
 static int getfile(int f);
-#endif
 static int sendfname(char *name);
 static int sendfile(int file, int statflg, struct _fileinfo *fileinfo);
 static int getack();
 static int waitnak();
 static int sendtel(struct _fileinfo *fileinfo);
-static int getblock(int crcflag, char *buffer);
-static void sendblock(BYTE sector, int crcflag, char *buffer);
-static int get_buff(int f, char *buff, int n);
-static int put_buff(int f, char *buff, int n);
+static int getblock(int crcflag, BYTE *buffer);
+static void sendblock(BYTE sector, int crcflag, BYTE *buffer);
+static int get_buff(int f, BYTE *buff, int n);
+static int put_buff(int f, BYTE *buff, int n);
 static int sendfn(char *name);
 static int getfn(char *name);
 static void cvt_from_fcb(char *inname, char *outname);
@@ -72,11 +71,12 @@ int transmit(char *fn, /* filename for XMODEM */
 	char fspec[SS];		/* full file to search for */
 	char fname[SS];		/* full filename to send */
 	int i,f,files = 0;
-	int error;
+	int error = XMODEM_ERROR;
 	struct _fileinfo fileinfo;
-	FLAG dofn;		/* 1 == do modem7 filename */
-	FLAG dotb;		/* 1 == do telink block */
+	FLAG dofn = 0;		/* 1 == do modem7 filename */
+	FLAG dotb = 0;		/* 1 == do telink block */
 
+	*namelist= NUL;		/* empty list */
 	switch (filemode) {
 		case TELINK:	diverter= 0; dotb= 1; dofn= 1; break;
 		case MODEM7:	diverter= 0; dotb= 0; dofn= 1; break;
@@ -104,10 +104,10 @@ int transmit(char *fn, /* filename for XMODEM */
 			error= sendfile(f,dotb,&fileinfo);
 			xclose(f);			/* close the file, */
 			if (error != XMODEM_OK) break;		/* check errors */
-			if (strlen(fname) < listlen) {	/* keep a list */
+			if ((int) strlen(fname) + 2 < listlen) {	/* keep a list */
 				strcat(namelist,fname);
 				strcat(namelist," ");
-				listlen -= strlen(fname);
+				listlen -= strlen(fname) + 1;
 			}
 			++totl_files;			/* count another */
 			++files;
@@ -147,20 +147,18 @@ int receive(char *fn, /* fn is filename for XMODEM */
 	char *namelist,   /* namelist is list of received names */
 	int listlen)      /* listlen is max. len of the list */
 {
-#ifdef _WIN32
-	HANDLE f;
-#else
 	int f;
-#endif
-	int oops;
+	int oops = XMODEM_ERROR;
 	char path[SS];		/* path/drive from input filename */
 	char name[SS];		/* plain filename only */
 	char fname[SS];		/* fully filename with prefix */
 
-	FLAG dofn;		/* 1 == do modem7 filename */
-	FLAG dotb;		/* 1 == do telink block */
+	FLAG dofn = 0;		/* 1 == do modem7 filename */
+	FLAG dotb = 0;		/* 1 == do telink block */
 
+	*namelist= NUL;		/* empty list */
 	cpyarg(name,strip_path(path,fn));		/* seperate filename/path */
+	(void) dotb;
 
 	switch (filemode) {
 		case TELINK:	diverter= 0; dotb= 1; dofn= 1; break;
@@ -189,7 +187,7 @@ int receive(char *fn, /* fn is filename for XMODEM */
 			oops= XMODEM_ERROR;
 			break;
 		}
-		f= xcreat(fname,2);			/* create it, */
+		f= xcreat(fname,XS_DEFAULT);		/* create it, */
 		if (f == -1) {
 			xferstat(2,"Cannot create file");
 			break;
@@ -198,10 +196,10 @@ int receive(char *fn, /* fn is filename for XMODEM */
 		xclose(f);				/* close it, */
 
 		if (oops != XMODEM_OK) break;			/* oops, XMODEM_ABORT or EOT */
-		if (strlen(fname) < listlen) {		/* keep a list */
+		if ((int) strlen(fname) + 2 < listlen) {	/* keep a list */
 			strcat(namelist,fname);
 			strcat(namelist," ");
-			listlen -= strlen(fname);
+			listlen -= strlen(fname) + 1;
 		}
 		++totl_files;				/* another ... */
 		if (! dofn) break;			/* only one */
@@ -236,11 +234,7 @@ complete. If batch mode, the name is a prefix we should stick on the
 beginning of the disk file we create. Does CRC mode if that mode is set,
 or a newer TELINK is used, that transmits the CRC flag. */
 
-#ifdef _WIN32
-static int getfile(HANDLE f) /* f is open file */
-#else
 static int getfile(int f) /* f is open file */
-#endif
 {
 	int i;
 	int blknum;				/* file block number, */
@@ -274,11 +268,11 @@ static int getfile(int f) /* f is open file */
 				ackchar= NAK;		/* assume bad, */
 				if (i < 0) break;	/* check for error */
 
-				if (i < sector) {	/* duplicate */
+				if (i == (BYTE)(sector - 1)) {	/* duplicate */
 					xferstat(1,"Duplicate");
 					goto goodblk;	/* ACK it */
 
-				} else if (i > sector) {/* out of sync */
+				} else if (i != sector) {/* out of sync */
 					xferstat(1,"Block Sync Error");
 					break;
 				}
@@ -312,8 +306,12 @@ goodblk: ;			aborts= 0;
 			case EOT:			/* end of file */
 				xferstat(1,"End of File EOT");
 				modout(ACK);		/* ACK the EOT, */
-				if (ftime != -1L)	/* set filetime */
-					_filetime(1,f,(uint16_t *)&ftime);
+				if (ftime != -1L) {	/* set filetime */
+					uint16_t td[2];
+					td[0]= ftime & 0xffff;	/* time */
+					td[1]= (ftime >> 16) & 0xffff; /* date */
+					_filetime(1,f,td);
+				}
 				return(XMODEM_OK);
 
 			case ETX:			/* Control-C */
@@ -342,12 +340,13 @@ goodblk: ;			aborts= 0;
 
 static int sendfname(char *name)
 {
-	int i,ci,aborts;
+	int i,aborts;
 
 	aborts= 0;
 	for (i= 10; i-- > 0; ) {
 		switch (sendfn(name)) {
 			case ETX: if (++aborts > 2) return(XMODEM_ABORT);
+				break;
 			case XMODEM_OK: return(XMODEM_OK);
 		}
 	}
@@ -360,24 +359,28 @@ static int sendfile(int file,          /* open file */
 	int statflg,                /* 1 == send TELINK block */
 	struct _fileinfo *fileinfo) /* file info struct */
 {
-	char c;
 	int i;
 	int blknum;				/* file block number, */
 	BYTE sector;				/* >>> 8 BIT <<< XMODEM block number */
 	BYTE buff[128];				/* XMODEM data block */
 	char errors;				/* errors 0 - 9 */
-	char aborts;				/* # of Control-Cs */
 
 	blknum= 0;			/* file block number */
 	sector= 1;			/* first XMODEM block number, */
-	aborts= 0;			/* no Control-Cs yet */
 
-	crcmode= waitnak();			/* get initial NAK/CRC mode */
-	if (crcmode == XMODEM_ERROR) return(XMODEM_ERROR);	/* if not NAK/CRC, error */
+	i= waitnak();			/* get initial NAK/CRC mode */
+	if (i < 0) return(i);		/* if not NAK/CRC, error/abort */
+	crcmode= i;
 	if (statflg) sendtel(fileinfo);		/* file statistics */
 
 	for (errors= 0; errors < 10; ) {		/* (no, not a mistake ...) */
 		i= get_buff(file,buff,128);		/* read some file data, */
+		if (i < 0) {				/* read error: */
+			xferstat(1,"Can't read the file");
+			for (i= 0; i < 8; i++) modout(CAN);	/* cancel it, so the */
+			flush(0);			/* caller doesn't keep */
+			return(XMODEM_ERROR);		/* a short file */
+		}
 		if (! i) break;				/* end of file */
 		while (i < 128) buff[i++]= 26;		/* pad last block */
 
@@ -447,7 +450,7 @@ for anything else. */
 
 static int waitnak()
 {
-	char aborts,errors,c;
+	char aborts,errors;
 
 	aborts= 0;
 	xferstat(0,"Waiting NAK");
@@ -480,13 +483,22 @@ filesize rounded up to the nearest 128 bytes. */
 static int sendtel(struct _fileinfo *fileinfo)
 {
 int i;
-char buffer[128],aborts;
+BYTE buffer[128];
+char aborts;
 
-	for (i= 0; i < sizeof(buffer); i++)
+	for (i= 0; i < (int) sizeof(buffer); i++)
 		buffer[i]= 0;		/* clear data block, */
 
-	cpyarg(&buffer[8],fileinfo-> name);/* install filename, */
-	strcpy(&buffer[25],"Pup sez: Hi");
+	buffer[0]= fileinfo-> size;	/* file size, LSB first */
+	buffer[1]= fileinfo-> size >> 8;
+	buffer[2]= fileinfo-> size >> 16;
+	buffer[3]= fileinfo-> size >> 24;
+	buffer[4]= fileinfo-> time;	/* MSDOS time & date */
+	buffer[5]= fileinfo-> time >> 8;
+	buffer[6]= fileinfo-> date;
+	buffer[7]= fileinfo-> date >> 8;
+	cpyarg((char *)&buffer[8],fileinfo-> name);/* install filename, */
+	strcpy((char *)&buffer[25],"Pup sez: Hi");
 	buffer[41]= crcmode;		/* send the CRC flag, acknowledge it, */
 
 	aborts= 0;
@@ -506,7 +518,7 @@ char buffer[128],aborts;
 gets the sector number, its 1's complement, the 128 data bytes and does
 the checksum or CRC. */
 
-static int getblock(int crcflag, char *buffer)
+static int getblock(int crcflag, BYTE *buffer)
 {
 	int i,v;
 	int sector;
@@ -514,6 +526,7 @@ static int getblock(int crcflag, char *buffer)
 
 	sector= modin(100);		/* get the sector number, */
 	chksum= modin(100);		/* 1's compl (use chksum as temp) */
+	if ((sector < 0) || (chksum < 0)) return(-1);
 	if (sector + chksum != 255) return(-1); /* bad sector! */
 
 	chksum= 0;			/* initialize check sum and CRC, */
@@ -545,7 +558,7 @@ static int getblock(int crcflag, char *buffer)
 /* Transmit an XMODEM block with the specified sector number and checksum/CRC
 mode. No return value. */
 
-static void sendblock(BYTE sector, int crcflag, char *buffer)
+static void sendblock(BYTE sector, int crcflag, BYTE *buffer)
 {
 	int i;
 	WORD crc;
@@ -573,33 +586,33 @@ static void sendblock(BYTE sector, int crcflag, char *buffer)
 }
 
 /* Get data to send; if the diverter is on, get them from the packeter. 
-Return the number of bytes actually read. */
+Return the number of bytes actually read, 0 at EOF, -1 for a read error. */
 
 static int get_buff(int f, /* file handle, or dummy */
-	char *buff,     /* buffer to put data in, */
+	BYTE *buff,     /* buffer to put data in, */
 	int n)          /* requested byte count */
 {
-	int i;
+	int i, got;
 
-	if (diverter) while (n--) {
-		i= get_pkt();		/* get a byte from the packeter, */
-		if (i == -1) break;	/* stop if "EOF" */
-		*buff++= i;		/* stuff it */
-
-	} else n= xread(f,buff,n);	/* else from a disk file */
-
-	return(n);
+	if (diverter) {
+		for (got= 0; got < n; got++) {
+			i= get_pkt();	/* get a byte from the packeter, */
+			if (i == -1) break;	/* stop if "EOF" */
+			*buff++= i;	/* stuff it */
+		}
+		return(got);
+	}
+	n= xread(f,buff,n);		/* else from a disk file */
+	return((n < 0) ? -1 : n);
 }
 
 /* Output the buffer to the disk file or unpacketer. Return the number of bytes
 sucessfully written. */
 
 static int put_buff(int f, /* file handle, or dummy */
-	char *buff,     /* buffer to put data in, */
+	BYTE *buff,     /* buffer to put data in, */
 	int n)          /* requested byte count */
 {
-	int i;
-
 	if (diverter) while (n--) put_pkt(*buff++);	/* to the unpacketer, */
 	else n= xwrite(f,buff,n);			/* or to the file */
 	return(n);					/* say what we did */
@@ -612,8 +625,8 @@ the filename we have to send. */
 static int sendfn(char *name)
 {
 	BYTE chksum;
-	char c,localname[SS];
-	int i;
+	char localname[SS];
+	int c,i;
 
 	chksum= 0;				/* mis-use as Control-C counter */
 	for (i= 60; i-- > 0; ) {		/* get initial character */
@@ -625,7 +638,7 @@ static int sendfn(char *name)
 		}
 		flush(0);
 	}
-	if (! i) return(XMODEM_ERROR);			/* timeout */
+	if (i < 0) return(XMODEM_ERROR);	/* timeout */
 
 	cvt_to_fcb(name,localname);		/* convert name, */
 	chksum= 0;				/* start checksum, */
@@ -662,13 +675,13 @@ static int getfn(char *name)
 	if (c != ACK) return(c);
 
 	chksum= 0;
+	for (i= 0; i < 11; i++) newname[i]= ' ';
 	for (i= 0; i < 11; i++) {			/* 11 char max, */
 		c= modin(100);				/* get a char, */
 		switch (c) {
 			case -1: return(XMODEM_ERROR);		/* timeout */
 			case 'u': return(XMODEM_ERROR);	/* error */
 			case EOT: return(EOT);		/* no more files */
-			case SUB: break;		/* end of name */
 			default:
 				chksum += c;		/* file name char I guess */
 				newname[i]= c;		/* stash it */
@@ -693,13 +706,13 @@ static void cvt_from_fcb(char *inname, char *outname)
 	int i;
 	char c;
 
-	for (i= 8; --i > 0; ) {
+	for (i= 8; i-- > 0; ) {
 		c= fnc(*inname++);
 		if (c != ' ') *outname++= c;	/* ignore spaces */
 	}					/* but do all 8 */
 	*outname++= '.';			/* add the dot, */
 
-	for (i= 3; --i > 0; ) {
+	for (i= 3; i-- > 0; ) {
 		c= fnc(*inname++);
 		if (c == ' ') break;
 		*outname++= c;
@@ -722,7 +735,6 @@ specs. */
 
 static void cvt_to_fcb(char *inname, char *outname)
 {
-	char c;
 	int i;
 
 	if (inname[1] == ':') inname= &inname[2];
@@ -762,30 +774,25 @@ static void _cvt2(char *inname, char *outname, int n)
 
 static void xferstat(int n, char *template, ...)
 {
-	char buff[SS * 4];
-
-	if (n == 2) puts("\r\n");
-	switch (filemode) {
-		case XMODEM:	puts("-X"); break;
-		case TELINK:	puts("-T"); break;
-		case MODEM7:	puts("-B"); break;
-		case KERMIT:	puts("-K"); break;
-		case FIDONET:	puts("-F"); break;
-		case SEALINK:	puts("-S"); break;
-		case IFNA:	puts("-I"); break;
-	}
-	if (crcmode) puts("C");
-	puts(": ");	
-
-	char buf[500];
-	memset(buf, 0, 500);
+	char buf[SS * 4];
+	char *mode = "";
 	va_list ap;
-	va_start (ap, template);
-	vsnprintf(buf, 499, template, ap);
-	va_end(ap);
-	puts(buff);
 
-	puts("\r"); if (n) puts("\n");
+	switch (filemode) {
+		case XMODEM:	mode= "-X"; break;
+		case TELINK:	mode= "-T"; break;
+		case MODEM7:	mode= "-B"; break;
+		case KERMIT:	mode= "-K"; break;
+		case FIDONET:	mode= "-F"; break;
+		case SEALINK:	mode= "-S"; break;
+		case IFNA:	mode= "-I"; break;
+	}
+	va_start (ap, template);
+	vsnprintf(buf, sizeof(buf), template, ap);
+	va_end(ap);
+
+	lprintf("%s%s%s: %s\r%s",(n == 2) ? "\r\n" : "",mode,crcmode ? "C" : "",
+		buf,n ? "\n" : "");
 }
 
 static int get_pkt()
@@ -795,5 +802,5 @@ static int get_pkt()
 
 static void put_pkt(char c)
 {
-
+	(void) c;
 }

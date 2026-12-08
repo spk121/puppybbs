@@ -1,4 +1,6 @@
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +14,8 @@
 #include "puppy.h"
 #include "pupmem.h"
 #include "support.h"
+
+#ifdef PUP_SERIAL	/* the whole file: there's no modem on a network */
 
 /*
 
@@ -85,8 +89,6 @@ int result;
 	1: connected, variable 'rate' set and baud rate set, -1 error 
 	in dialing.
 
-char *lastconnect()
-	Returns the string defining the last modem result.
 
 */
 
@@ -103,15 +105,16 @@ static int sendwt(char *s);
 static void atp(char *s);
 static void setbaud(unsigned n);
 static void modem_chk();
-static char *lastconnect();
 static int chk_modem();
+static int mdm_connect(int result);
 
 /* Send any modem initialization file to the modem. */
 
 void init_modem(char *initstr)
 {
-	printf("Pup says: \"Initializing the modem\"\r\n");
+	lprintf("Pup says: \"Initializing the modem\"\r\n");
 	cd_flag= 1;			/* ignore carrier */
+	linkrate= pup.maxbaud;		/* fastest we talk to the modem */
 	setbaud(pup.maxbaud);		/* set the data rate */
 	flush(0);
 	discon();			/* disconnect, */
@@ -133,13 +136,17 @@ after 2 seconds. Returns the result code or -1 if timeout. */
 static int sendwt(char *s)
 {
 	int n;
+	long start;
+
+	n= -1;
 	atp(s);				/* send the string, */
-	for (millisec = 0L; millisec < 2000L; ){
+	for (start= clk_ms(); clk_ms() - start < 2000L; ) {
 		n= chk_modem();		/* check for result, */
 		if (n >= 0) {		/* stop if we get one */
 			delay(50);
 			break;
 		}
+		_mwait(50);		/* wait for more */
 	}
 	return(n);
 }
@@ -168,7 +175,7 @@ then drops DTR and waits for carrier loss. (Timeout if it does not
 go away.) A delay is done to ensure that stupid modems see DTR and dont 
 get upset. Then DTR is raised. */
 
-void discon()
+void discon(void)
 {
 	int i;
 
@@ -201,7 +208,13 @@ for some modems. */
 /* If that didnt work, try +++; if there is still carrier (USR disconnects
 on +++) issue ATH0 (which will disconnect the Hayes etc) */
 
-	if (cd()) {				/* if STILL carrier,*/
+	if (cd_bit == 0) {			/* no CD wired: can't tell */
+		cd_flag= 1;			/* so just try +++ & ATH0 */
+		delay(110);			/* (guard time) */
+		sendwt("+++");
+		sendwt("ATH0\r");
+
+	} else if (cd()) {			/* if STILL carrier,*/
 		for (i= 1; i++;) {		/* try +++ */
 			cd_flag= 1;
 			flush(0);
@@ -216,8 +229,8 @@ on +++) issue ATH0 (which will disconnect the Hayes etc) */
 			if (! cd()) break;	/* did that work??? */
 
 			if (i > 5) {
-				printf("      Puppy cannot make the modem disconnect!\r\n");
-				printf("      Type Control-C to abort to DOS: ");
+				lprintf("      Puppy cannot make the modem disconnect!\r\n");
+				lprintf("      Type Control-C to abort to DOS: ");
 				doscode= 1;
 				if (keyhit() == ETX) return;
 			}
@@ -243,7 +256,7 @@ static void modem_chk()
 	for (i= 3; i >= 0; i--) {
 		if (sendwt("AT\r") >= 0) return;
 	}
-	printf("Pup says: \"Modem not responding!\"\r\n");
+	lprintf("Pup says: \"Modem not responding!\"\r\n");
 }
 
 /* Poll the modem looking for activity; returns a code indicating whats
@@ -251,9 +264,10 @@ happening. If 0, the modem is idle, awaiting calls etc. -1 means a
 RING was received, and ATA issued, and we're waiting for connect/fail.
 1 means we are connected and online. */
 
-int answer()
+int answer(void)
 {
 	int n;
+	long start;
 
 	cd_flag= 0;				/* watch true carrier */
 	if (!cd() && (mdmstate == 1)) 		/* if we're supposedly connected, */
@@ -261,16 +275,17 @@ int answer()
 
 	n= chk_modem();				/* check for a result, */
 	if (n < 0) return(mdmstate);		/* none yet, same state */
-	switch (connect(n)) {			/* see what happened, */
+	switch (mdm_connect(n)) {		/* see what happened, */
 		case 1:				/* dial sucessful */
 			cd_flag= 0;		/* wait for CD */
 			mdmstate= 0;		/* (assume not connected) */
-			for (millisec= 0L; millisec < 20000L;) {
+			for (start= clk_ms(); clk_ms() - start < 20000L;) {
 				if (cd()) {	/* if we find it, */
 					delay(200); /* delay for modem/telco */
 					mdmstate= 1; /* flag the connection */
 					break;
 				}
+				delay(5);
 			}
 			break;			/* go return modem state */
 
@@ -280,7 +295,7 @@ int answer()
 
 		case 0:				/* modem idle, no connection */
 			if (n == 2) {		/*   but we're answering! */
-				printf("Pup says: \"Attemping a connection\"\r\n");
+				lprintf("Pup says: \"Attempting a connection\"\r\n");
 				flush(20);	/*   wait til its ready (& flush RINGs) */
 				atp("ATA\r");	/*   force answer if RING */
 				mdmstate= -1;	/*   somethings happening */
@@ -299,12 +314,13 @@ modem COULD return any result code at any time, in practice it doesn't;
 the modem will not say RINGING while waiting for an incoming call ... hence
 some of these messages dont apply to all cases. */
 
-int connect(int result)
+static int mdm_connect(int result)
 {
 	char *s = "";
 	int r,n;
 
 	n= -1;
+	r= linkrate;
 	s= "";
 
 	switch (result) {
@@ -359,20 +375,8 @@ special cased in dial(), and incoming RING is special cased in answer(). */
 
 		sprintf(mdmresult,"Connected at %d%s",datarate,s);
 	}
-	if (*mdmresult) {
-		puts("Modem says: \"");
-		puts(mdmresult);
-		puts("\"\r\n");
-	}
+	if (*mdmresult) lprintf("Modem says: \"%s\"\r\n",mdmresult);
 	return(n);
-}
-
-/* Return the last connect string. */
-
-static char *lastconnect()
-{
-
-	return(mdmresult);
 }
 
 /* Check the modem for a result code, return its numerical value or -1
@@ -392,7 +396,8 @@ static int chk_modem()
 			i= 0;			/* empty the line, */
 			return(atoi(buff));	/* return the result */
 
-		} else if (isdigit(buff[(int)(unsigned char)i])) {	/* if a new digit, */
+		} else if (isdigit((unsigned char)buff[(int)(unsigned char)i])
+		    && (i < SS - 3)) {	/* if a new digit, */
 			++i;			/* install it, */
 		}
 		buff[(int)(unsigned char)i]= NUL;			/* terminate string & erase non-digit */
@@ -444,10 +449,14 @@ loop will detect the incoming call on the next ring. */
 	while (1) {			/* wait for a connect, no connect or error */
 		limitchk();		/* check for timeout */
 		n= chk_modem();		/* get the result code, */
-		if (n < 0) continue;
+		if (n < 0) {
+			_mwait(100);
+			continue;
+		}
 		if (n != 11) break;	/* quit if we get one ... */
-		printf(" * Ringing!\r\n"); /* repeat if RINGING */
+		lprintf(" * Ringing!\r\n"); /* repeat if RINGING */
 	}
-	return(connect(n));		/* go complete it */
+	return(mdm_connect(n));		/* go complete it */
 }
 
+#endif /* PUP_SERIAL */

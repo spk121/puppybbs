@@ -43,7 +43,7 @@ example of this.) */
 #include <stdint.h>
 
 #define FLAG char	/* just a boolean */
-#define BYTE int8_t	/* Lattice chars are 8 bit */
+#define BYTE uint8_t	/* 8 bits, unsigned: XMODEM block numbers wrap 255 -> 0 */
 #define WORD uint16_t	/* Lattice unsigneds are 16 bits */
 #define LONG int32_t	/* Lattice ... */
 
@@ -124,10 +124,7 @@ struct _msg *newmsg();
 
 /* These are elsewhere */
 
-#ifndef _WIN32
-long lseek();
-#endif
-char *getmem();
+char *getmem(unsigned n);
 
 
 /* OK, OK already, lets start a caller file. I hate caller files. */
@@ -216,6 +213,9 @@ struct _pup {
 	struct _sched sched[SCHEDS]; /* the schedulers event table */
 
 	char filepref[SS];	/* file upload & download prefix */
+
+	char device[SS];	/* Linux: serial device, ie. /dev/ttyS0. If
+				   empty, /dev/ttyS<iodev> is used. */
 };
 
 
@@ -234,7 +234,7 @@ struct _fileinfo {
 
 /* This is the block of shit that getinfo() uses internally. */
 
-	struct {
+	struct _xfbuf {
 		char s_attrib;	/* Search attribute */
 		char x[21];
 		WORD time;	/* MSDOS packed time */

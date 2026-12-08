@@ -1,58 +1,76 @@
-# Windows NMAKE makefile
-APPVER=6.1
-!include <win32.mak>  
+# Puppy BBS for Windows, Microsoft C (Visual Studio 2015 or later).
+#
+# From a "Developer Command Prompt" (or "x64 Native Tools Command Prompt"):
+#
+#   nmake -f puppy.mak            build everything
+#   nmake -f puppy.mak clean      remove the object files
+#   nmake -f puppy.mak cleanall   ... and the programs
+#
+# Two versions of the BBS are built from the same source, selected with
+# conditional compilation:
+#
+#   puppy-serial.exe  /DPUP_SERIAL  dial-up BBS: Hayes modem on a COM port
+#   puppy-net.exe     /DPUP_NET     network BBS: telnet server, or a caller
+#                                   on the console (Windows OpenSSH)
+#
+# plus set-pup.exe, which builds PUPPY.SYS and the data files from PUP.SET.
+#
+# With MinGW-w64 gcc (MSYS2) use the GNU Makefile instead: "make".
 
-all: set-pup.exe puppy.exe
+CC = cl
+CFLAGS = /nologo /W3 /O2 /Zi /MT /TC /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_DEPRECATE
+LINK = link
+LFLAGS = /nologo /DEBUG /SUBSYSTEM:CONSOLE
+LIBS = ws2_32.lib kernel32.lib
 
-info:
-	-echo cc = $(cc)
-	-echo cdebug = $(cdebug)
-	-echo cflags = $(cflags)
-	-echo cvarsmt = $(cvarsmt)
-	-echo link = $(link)
-	-echo ldebug = $(ldebug)
-	-echo conlflags = $(conlflags)
-	-echo conlibsmt = $(conlibsmt)
+SERIAL_OBJS = obj\serial\compat.obj obj\serial\driver.obj \
+	obj\serial\driver-win32.obj obj\serial\edit.obj obj\serial\files.obj \
+	obj\serial\login.obj obj\serial\modemio.obj obj\serial\ms-asm.obj \
+	obj\serial\ms-c.obj obj\serial\msgbase.obj obj\serial\pup.obj \
+	obj\serial\pupmain.obj obj\serial\quote.obj obj\serial\sched.obj \
+	obj\serial\support.obj obj\serial\telnet.obj obj\serial\xmodem.obj \
+	obj\serial\mdmfunc.obj
 
-.c.obj:  
-  $(cc) $(cdebug) $(cflags) $(cvarsmt) $*.c  
+NET_OBJS = obj\net\compat.obj obj\net\driver.obj \
+	obj\net\driver-win32.obj obj\net\edit.obj obj\net\files.obj \
+	obj\net\login.obj obj\net\modemio.obj obj\net\ms-asm.obj \
+	obj\net\ms-c.obj obj\net\msgbase.obj obj\net\pup.obj \
+	obj\net\pupmain.obj obj\net\quote.obj obj\net\sched.obj \
+	obj\net\support.obj obj\net\telnet.obj obj\net\xmodem.obj
 
-puppy.exe: compat.obj edit.obj files.obj login.obj mdmfunc.obj modemio.obj ms-asm.obj ms-c.obj msgbase.obj printf.obj pup.obj pupmain.obj quote.obj sched.obj support.obj xmodem.obj 
-  $(link) $(ldebug) $(conlflags) -out:puppy.exe $** $(conlibsmt)
+SETPUP_OBJS = obj\set-pup.obj obj\compat.obj
 
-set-pup.exe: set-pup.obj compat.obj
-  $(link) $(ldebug) $(conlflags) -out:set-pup.exe $** $(conlibsmt)
+all: set-pup.exe puppy-serial.exe puppy-net.exe
 
-# Clean up everything
-cleanall : clean
-    -del *.exe
+puppy-serial.exe: obj\serial $(SERIAL_OBJS)
+	$(LINK) $(LFLAGS) /OUT:$@ $(SERIAL_OBJS) $(LIBS)
 
-# Clean up everything but the .EXEs
-clean :
-    -del *.obj
-    -del *.map
+puppy-net.exe: obj\net $(NET_OBJS)
+	$(LINK) $(LFLAGS) /OUT:$@ $(NET_OBJS) $(LIBS)
 
-# from this makefile
-# cc     = cl
-# cdebug = -Zi -Od -DDEBUG
-# cflags = -c -DCRTAPI1=_cdecl -DCRTAPI2=_cdecl -nologo -GS -D_AMD64_=1 -DWIN64 -D_WIN64 -DWIN32 -D_WIN32 -W4 -D_WINNT -D_WIN32_WINNT=0x0601 -DNTDDI_VERSION=0x06010000 -D_WIN32_IE=0x0800 -DWINVER=0x0601
-# cvarsmt = -D_MT -MTd
-# link = link
-# ldebug = /DEBUG /DEBUGTYPE:cv
-# conlflags = /INCREMENTAL:NO /NOLOGO -subsystem:console,6.1
-# conlibsmt = kernel32.lib ws2_32.lib mswsock.lib advapi32.lib
+set-pup.exe: obj $(SETPUP_OBJS)
+	$(LINK) $(LFLAGS) /OUT:$@ $(SETPUP_OBJS) $(LIBS)
 
-# windows 10 visual studio 2017 standard
-# cl /c /ZI /W1 /WX- /diagnostics:classic /Od /Gm /EHsc /RTC1 /MDd /GS /fp:precise /Zc:wchar_t /Zc:forScope /Zc:inline /Fo"x64\Debug\\" /Fd"x64\Debug\vc141.pdb" /Gd /TC /errorReport:prompt edit.c files.c login.c mdmfunc.c modemio.c "ms-c.c" msgbase.c printf.c pup.c pupmain.c quote.c sched.c "set-pup.c" support.c xmodem.c
-# cl /c /Zi /W3 /WX- /diagnostics:classic /Od /Oy- /D _WIN32 /D _DEBUG /D _CONSOLE /Gm /EHsc /RTC1 /MDd /GS /fp:precise /Zc:wchar_t /Zc:forScope /Zc:inline /Fo"Debug\\" /Fd"Debug\vc141.pdb" /Gd /TC /analyze- /errorReport:prompt edit.c files.c login.c mdmfunc.c modemio.c "ms-c.c" msgbase.c printf.c pup.c pupmain.c quote.c sched.c "set-pup.c" support.c xmodem.c
-# link "/OUT:E:\Source\Repos\puppybbs\src\Debug\puppybbs.exe" /INCREMENTAL kernel32.lib user32.lib gdi32.lib winspool.lib comdlg32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib odbc32.lib odbccp32.lib /MANIFEST "/MANIFESTUAC:level='asInvoker' uiAccess='false'" /manifest:embed /DEBUG:FASTLINK "/PDB:E:\Source\Repos\puppybbs\src\Debug\puppybbs.pdb" /SUBSYSTEM:CONSOLE /TLBID:1 /DYNAMICBASE /NXCOMPAT "/IMPLIB:E:\Source\Repos\puppybbs\src\Debug\puppybbs.lib" /MACHINE:X86 Debug\edit.obj
+{.}.c{obj\serial}.obj:
+	$(CC) $(CFLAGS) /DPUP_SERIAL /c /Fo$@ /Fdobj\serial\ $<
 
+{.}.c{obj\net}.obj:
+	$(CC) $(CFLAGS) /DPUP_NET /c /Fo$@ /Fdobj\net\ $<
 
-# from this makefile
-# cl -Zi -Od -DDEBUG -c -DCRTAPI1=_cdecl -DCRTAPI2=_cdecl -nologo -GS -D_AMD64_=1 -DWIN64 -D_WIN64  -DWIN32 -D_WIN32 -W4 -D_WINNT -D_WIN32_WINNT=0x0601 -DNTDDI_VERSION=0x06010000 -D_WIN32_IE=0x0800 -DWINVER=0x0601  -D_MT -MTd
-# windows 7 defaults
-# cl /c /ZI /W3 /WX- /sdl /Od /Oy- /D _WIN32 /D _DEBUG /D _CONSOLE /D _UNICODE /D UNICODE /Gm /EHsc /RTC1 /MDd /GS /fp:precise /Zc:wchar_t /Zc:forScope /Zc:inline /Fo"Debug\\" /Fd"Debug\vc140.pdb"
+{.}.c{obj}.obj:
+	$(CC) $(CFLAGS) /c /Fo$@ /Fdobj\ $<
 
+obj:
+	-mkdir obj
 
-# from sdkddkver.h for windows 10
-# -D_WIN32_WINNT= 0x0603 -DNTDDI_VERSION=0x06030000 -D_WIN32_IE=0x0A00 -DWINVER=0x0603
+obj\serial: obj
+	-mkdir obj\serial
+
+obj\net: obj
+	-mkdir obj\net
+
+clean:
+	-rmdir /s /q obj
+
+cleanall: clean
+	-del /q set-pup.exe puppy-serial.exe puppy-net.exe *.pdb *.ilk

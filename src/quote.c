@@ -1,4 +1,6 @@
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <string.h>
 #include "compat.h"
 #include "modemio.h"
@@ -14,7 +16,7 @@ void quote()
 	char mark[5];
 	char c;
 
-	f= xopen2("QUOTES.PUP", XO_RDONLY);		/* open it, */
+	f= xopen_ci("QUOTES.PUP", XO_RDONLY);	/* open it, */
 	if (f == -1) return;			/* doesnt exist, */
 	xseek(f,pup.quote_pos,0);		/* seek to correct place, */
 	strcpy(mark,"abcd");			/* anything but CR LF CR LF */

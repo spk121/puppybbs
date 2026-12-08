@@ -1,4 +1,6 @@
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -319,18 +321,22 @@ off if he times out. */
 int mconin()
 {
 	FLAG warned;
+	long start, idle;
 
-	millisec = 0;
+	start= clk_ms();
 	warned= 0;				/* not warned yet */
 	while (! mconstat()) {
-		if ((millisec > EIGHTMIN) && (!warned)) {
+		idle= clk_ms() - start;
+		if ((idle > EIGHTMIN) && (!warned)) {
 			mputs("\r\nPup says: \07\"I'll hang up on you if you sit idle too long!\"\r\n");
 			++warned;
 		}
-		if (millisec > TENMIN) {
+		if (idle > TENMIN) {
 			mputs("\r\nPup says: \"You were warned!\"\r\n");
 			logoff(0,1);
 		}
+		if (test) kbd_wait(100);	/* sleep til something */
+		else _mwait(100);		/* happens */
 	}
 	tail++;
 	tail= tail % sizeof(conbuf);
@@ -361,7 +367,12 @@ void pollkbd()
 		carrierchk();			/* watch carrier! */
 		if (_mconstat()) {		/* if modem character there */
 			c= _mconin();		/* read it, */
+#ifdef PUP_NET
+			if (c & 0x80) return;	/* no FidoNet mail here; */
+						/* ignore 8 bit (UTF-8) junk */
+#else
 			if (c != TSYNC) c &= 0x7f;
+#endif
 			put_c(c);		/* use it */
 		}
 
@@ -380,6 +391,7 @@ void put_c(unsigned char c)
 		case ETX:			/* Control-C */
 		case VT:			/* Control-K */
 			_abort= 1;		/* flag as an abort, */
+			/* fall through */
 		case TSYNC:			/* Continuous Mail ... */
 		case XOF: 			/* Control-S */
 		case ACK:			/* Control-F */
@@ -432,7 +444,7 @@ static void limitusr()
 {
 	int n;
 
-	n= limit - minutes;			/* time left */
+	n= limit - clk_minutes();		/* time left */
 
 	if (limit == 0) {			/* if no limit, */
 		return;				/* do nothing */
@@ -448,7 +460,7 @@ static void limitusr()
 	} else if (n < 2) {			/* final PUP SAYS: */
 		if (lmtstate < 2) {
 			lmtstate= 2;		/* do only once */
-			mprintf("\r\n\r\n\07Pup Says: \"I'm gonna hang up on you in 60 seconds!\"r\n\r\n");
+			mprintf("\r\n\r\n\07Pup Says: \"I'm gonna hang up on you in 60 seconds!\"\r\n\r\n");
 		}
 
 	} else if (n < 5) {			/* two minute PUP SAYS: */
@@ -464,7 +476,7 @@ static void limitusr()
 void limitchk()
 {
 
-	if (limit && (minutes >= limit)) logoff(0,1);
+	if (limit && (clk_minutes() >= limit)) logoff(0,1);
 }
 /* Output to the modem. */
 
@@ -480,19 +492,21 @@ centiseconds. Returns -1 if timeout. */
 
 int modin(unsigned n)
 {
-	long dly;
+	long end, left;
 
 	if (test) return(-1);		/* cant in test mode */
 
 	if (_mconstat()) return(_mconin() & 0xff); /* why wait? */
 
-	dly= n * 10L;			/* time, in milliseconds */
+	end= clk_ms() + n * 10L;	/* time, in milliseconds */
 
-	millis2= 0L;
-	while (millis2 < dly) {
+	while (1) {
 		carrierchk();		/* watch disconnect, */
 		if (_mconstat()) 	/* if a char avail, return it. */
 			return(_mconin() & 0xff);
+		left= end - clk_ms();
+		if (left <= 0) break;
+		_mwait((left > 100) ? 100 : left);
 	}
 	return(-1);			/* timeout */
 }
@@ -501,11 +515,7 @@ int modin(unsigned n)
 
 void delay(int n)
 {
-	long dly;
-
-	dly= n * 10L;
-	millisec= 0L;
-	while (millisec < dly);
+	msleep(n * 10L);
 }
 
 /* Logoff if carrier is lost. */

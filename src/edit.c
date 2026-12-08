@@ -1,4 +1,6 @@
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <string.h>
 #include "ascii.h"
 #include "compat.h"
@@ -28,7 +30,7 @@ int edit(int ln) /* ln is first line to input at, */
 {
 	int end;			/* maximum line # */
 	int lastline;			/* last line number, for detecting when to display */
-	char *cp,c;
+	char *cp,c = 0;
 	char rptchar;			/* repeat-last-char count */
 	char *tp;			/* ptr to the text buffer itself */
 	char word[SS * 2];		/* word[] must be at least 2X max line len */
