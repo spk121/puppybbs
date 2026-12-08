@@ -1,6 +1,5 @@
 #include <ctype.h>
 #include <string.h>
-#include <strings.h>
 #include "ascii.h"
 #include "compat.h"
 #include "driver.h"

@@ -7,9 +7,7 @@
 
 	See driver.h for the interface.
 */
-#ifdef _WIN32
-#error "This driver is for Linux/POSIX systems."
-#endif
+#ifndef _WIN32		/* the whole file; see driver-win32.c for Windows */
 
 #define _DEFAULT_SOURCE 1
 #include <errno.h>
@@ -30,6 +28,7 @@
 #include "ms-c.h"
 #include "puppy.h"
 #include "pupmem.h"
+#include "telnet.h"
 
 /* Standard Fido driver parameters. These must be static variables. These
 are assumed to be set properly by init() in the hardware specific driver. */
@@ -381,45 +380,12 @@ void idle_wait(long ms)
 /*                                                                    */
 /* ================================================================== */
 
-/* Telnet protocol, RFC 854 and friends */
-
-#define T_SE	240
-#define T_NOP	241
-#define T_DM	242
-#define T_BRK	243
-#define T_IP	244
-#define T_AO	245
-#define T_AYT	246
-#define T_EC	247
-#define T_EL	248
-#define T_GA	249
-#define T_SB	250
-#define T_WILL	251
-#define T_WONT	252
-#define T_DO	253
-#define T_DONT	254
-#define T_IAC	255
-
-#define O_BINARY_OPT	0
-#define O_ECHO_OPT	1
-#define O_SGA_OPT	3
-
 static int in_fd = -1;		/* caller input */
 static int out_fd = -1;		/* caller output */
-static int telnet;		/* 1 == do telnet protocol */
-static int rawmode;		/* 1 == binary transfer in progress */
 static volatile sig_atomic_t lost = 1;	/* 1 == "carrier" lost */
 
 static int tty_saved;		/* 1 == restore the tty when done */
 static struct termios tty_tios;	/* how the tty was */
-
-static unsigned char queue[2048];	/* cooked input ring buffer */
-static unsigned qhead, qtail;
-
-static int tn_state;		/* telnet input state machine */
-static int last_cr;		/* last character was a CR */
-static unsigned char us[256];	/* we said WILL for this option */
-static unsigned char him[256];	/* we said DO for this option */
 
 static void on_hangup(int sig)
 {
@@ -427,104 +393,11 @@ static void on_hangup(int sig)
 	lost = 1;
 }
 
-static void tn_send(int cmd, int opt)
+/* Send bytes to the caller (telnet replies, output). */
+
+static void send_raw(const unsigned char *buf, size_t n)
 {
-	unsigned char b[3];
-
-	b[0] = T_IAC; b[1] = (unsigned char) cmd; b[2] = (unsigned char) opt;
-	if (!lost && (write_all(out_fd, b, 3) == -1)) lost = 1;
-}
-
-/* Put a character in the input queue. When not doing a binary transfer,
-a CR LF or CR NUL pair (what telnet clients send for Enter) becomes a
-single CR, and a lone LF (netcat, etc) becomes CR. */
-
-static void deliver(unsigned char c)
-{
-	if (!rawmode) {
-		if (last_cr && ((c == LF) || (c == NUL))) {
-			last_cr = 0;
-			return;
-		}
-		last_cr = (c == CR);
-		if (c == LF) c = CR;
-	}
-	if (((qhead + 1) % sizeof(queue)) != qtail) {
-		queue[qhead] = c;
-		qhead = (qhead + 1) % sizeof(queue);
-	}
-}
-
-/* Handle a telnet option request from the client. We want to do the
-echoing (WILL ECHO), no go-aheads (SGA) and 8 bit data (BINARY); we
-refuse everything else. Only reply to changes, to avoid loops. */
-
-static void tn_option(int cmd, int opt)
-{
-	int ok_us = (opt == O_ECHO_OPT) || (opt == O_SGA_OPT) || (opt == O_BINARY_OPT);
-	int ok_him = (opt == O_SGA_OPT) || (opt == O_BINARY_OPT);
-
-	switch (cmd) {
-		case T_DO:
-			if (ok_us) {
-				if (!us[opt]) { us[opt] = 1; tn_send(T_WILL, opt); }
-			} else tn_send(T_WONT, opt);
-			break;
-		case T_DONT:
-			if (us[opt]) { us[opt] = 0; tn_send(T_WONT, opt); }
-			break;
-		case T_WILL:
-			if (ok_him) {
-				if (!him[opt]) { him[opt] = 1; tn_send(T_DO, opt); }
-			} else tn_send(T_DONT, opt);
-			break;
-		case T_WONT:
-			if (him[opt]) { him[opt] = 0; tn_send(T_DONT, opt); }
-			break;
-	}
-}
-
-/* Run incoming bytes through the telnet state machine. */
-
-static void tn_input(unsigned char c)
-{
-	enum { DATA, IAC, OPT, SB, SBIAC };
-	static int cmd;
-
-	if (!telnet) {
-		deliver(c);
-		return;
-	}
-	switch (tn_state) {
-		case DATA:
-			if (c == T_IAC) tn_state = IAC;
-			else deliver(c);
-			break;
-		case IAC:
-			tn_state = DATA;
-			switch (c) {
-				case T_IAC: deliver(c); break;	/* escaped 0xff */
-				case T_WILL: case T_WONT: case T_DO: case T_DONT:
-					cmd = c; tn_state = OPT; break;
-				case T_SB: tn_state = SB; break;
-				case T_IP: case T_BRK:
-					deliver(ETX); break;	/* interrupt == ^C */
-				case T_EC: deliver(BS); break;
-				case T_EL: deliver(CAN); break;
-				default: break;			/* NOP, GA, etc */
-			}
-			break;
-		case OPT:
-			tn_option(cmd, c);
-			tn_state = DATA;
-			break;
-		case SB:				/* ignore subnegotiation */
-			if (c == T_IAC) tn_state = SBIAC;
-			break;
-		case SBIAC:
-			tn_state = (c == T_SE) ? DATA : SB;
-			break;
-	}
+	if (!lost && (write_all(out_fd, buf, n) == -1)) lost = 1;
 }
 
 /* Read whatever is waiting on the connection, without blocking. */
@@ -541,7 +414,7 @@ static void fill(void)
 	if (!(p.revents & (POLLIN | POLLHUP | POLLERR))) return;
 
 	/* Don't read more than will fit in the queue */
-	n = (ssize_t) ((qtail + sizeof(queue) - qhead - 1) % sizeof(queue));
+	n = (ssize_t) tn_room();
 	if (n <= 0) return;
 	if (n > (ssize_t) sizeof(buf)) n = sizeof(buf);
 
@@ -559,21 +432,15 @@ static void fill(void)
 true, do telnet option negotiation. If the input is a terminal (ssh) put
 it in raw mode; Pup does its own echoing and line editing. */
 
-void net_session(int infd, int outfd, int tn)
+void net_session(int infd, int outfd, int telnet)
 {
 	struct sigaction sa;
 	struct termios t;
 
 	in_fd = infd;
 	out_fd = outfd;
-	telnet = tn;
-	rawmode = 0;
-	qhead = qtail = 0;
-	tn_state = 0;
-	last_cr = 0;
-	memset(us, 0, sizeof(us));
-	memset(him, 0, sizeof(him));
 	lost = 0;
+	tn_reset(telnet, send_raw);
 
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = on_hangup;
@@ -591,14 +458,7 @@ void net_session(int infd, int outfd, int tn)
 		t.c_cc[VTIME] = 0;
 		tcsetattr(in_fd, TCSANOW, &t);
 	}
-
-	if (telnet) {
-		us[O_ECHO_OPT] = 1;   tn_send(T_WILL, O_ECHO_OPT);
-		us[O_SGA_OPT] = 1;    tn_send(T_WILL, O_SGA_OPT);
-		him[O_SGA_OPT] = 1;   tn_send(T_DO, O_SGA_OPT);
-		us[O_BINARY_OPT] = 1; tn_send(T_WILL, O_BINARY_OPT);
-		him[O_BINARY_OPT] = 1; tn_send(T_DO, O_BINARY_OPT);
-	}
+	tn_start();
 	datarate = linkrate = 57600;	/* for download time estimates */
 }
 
@@ -645,34 +505,27 @@ void baud(int datarate)
 
 int _mconstat(void)
 {
-	if (qhead == qtail) fill();
-	return qhead != qtail;
+	if (!tn_avail()) fill();
+	return tn_avail();
 }
 
 unsigned char _mconin(void)
 {
-	unsigned char c;
-
 	if (!_mconstat()) return 0;
-	c = queue[qtail];
-	qtail = (qtail + 1) % sizeof(queue);
-	return c;
+	return tn_get();
 }
 
 void _mconout(char c)
 {
 	unsigned char b[2];
-	size_t n = 1;
 
 	if (lost || (out_fd == -1)) return;
-	b[0] = b[1] = (unsigned char) c;
-	if (telnet && (b[0] == T_IAC)) n = 2;	/* escape 0xff */
-	if (write_all(out_fd, b, n) == -1) lost = 1;
+	send_raw(b, tn_escape((unsigned char) c, b));
 }
 
 int _cd(void)
 {
-	if (!lost && (qhead == qtail)) fill();	/* notice EOF */
+	if (!lost && !tn_avail()) fill();	/* notice EOF */
 	return !lost;
 }
 
@@ -705,8 +558,7 @@ int _mwait(long ms)
 
 void _mrawmode(int on)
 {
-	rawmode = on;
-	last_cr = 0;
+	tn_rawmode(on);
 }
 
 void idle_wait(long ms)
@@ -720,3 +572,7 @@ int _mopen(void)
 }
 
 #endif /* PUP_NET */
+
+#else
+typedef int pup_see_driver_win32_c; /* (ISO C wants something here) */
+#endif /* !_WIN32 */

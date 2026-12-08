@@ -1,7 +1,7 @@
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
-#define _DEFAULT_SOURCE 1
+#endif
 #include <ctype.h>
-#include <time.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -515,14 +515,7 @@ int modin(unsigned n)
 
 void delay(int n)
 {
-	struct timespec ts;
-	long ms;
-
-	if (n <= 0) return;
-	ms= n * 10L;
-	ts.tv_sec= ms / 1000L;
-	ts.tv_nsec= (ms % 1000L) * 1000000L;
-	while ((nanosleep(&ts, &ts) == -1) && (ts.tv_sec || ts.tv_nsec));
+	msleep(n * 10L);
 }
 
 /* Logoff if carrier is lost. */

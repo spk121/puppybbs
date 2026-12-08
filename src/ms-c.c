@@ -1,17 +1,30 @@
+#ifdef _WIN32
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>		/* (must come before puppy.h) */
+#include <conio.h>
+#include <io.h>
+#else
 #define _DEFAULT_SOURCE 1
+#include <poll.h>
+#include <termios.h>
+#include <unistd.h>
+#endif
 #include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <termios.h>
-#include <unistd.h>
 #include <sys/stat.h>
 #include "compat.h"
 #include "driver.h"
@@ -106,9 +119,35 @@ int getinfo(char *name,  /* filename, */
 	return(1);
 }
 
+#ifndef S_ISREG
+#define S_ISREG(m) (((m) & S_IFMT) == S_IFREG)
+#endif
+
+/* Return true if the name (without any extension) is an MSDOS/Windows
+device: CON, NUL, COM1, etc. Opening "CON.TXT" on Windows opens the
+console! */
+
+static int devname(char *name)
+{
+	static const char *dev[] = { "CON", "PRN", "AUX", "NUL", "CLOCK$", NULL };
+	char base[16];
+	int i;
+
+	for (i= 0; name[i] && (name[i] != '.') && (i < (int) sizeof(base) - 1); i++)
+		base[i]= toupper((unsigned char) name[i]);
+	base[i]= '\0';
+	for (i= 0; dev[i]; i++)
+		if (strcmp(base,dev[i]) == 0) return(1);
+	if ((strlen(base) == 4) && isdigit((unsigned char) base[3]) &&
+	    ((strncmp(base,"COM",3) == 0) || (strncmp(base,"LPT",3) == 0)))
+		return(1);
+	return(0);
+}
+
 /* Return true if this name is not OK as a plain file name: empty, a
-directory or path ("..", "/etc/passwd" ...), control characters, one of
-Puppy's own files, or something that exists but isn't a regular file. */
+directory or path ("..", "/etc/passwd", "C:\\" ...), control characters,
+device names, one of Puppy's own files, or something that exists but
+isn't a regular file. */
 
 int badname(char *name)
 {
@@ -120,7 +159,9 @@ int badname(char *name)
 	for (p= name; *p; p++) {
 		if ((*p == '/') || (*p == '\\') || (*p == ':')) return(1);
 		if (((unsigned char) *p < ' ') || ((unsigned char) *p >= 0x7f)) return(1);
+		if (strchr("*?\"<>|", *p)) return(1);	/* wildcards etc */
 	}
+	if (devname(name)) return(1);
 	if (strncasecmp(name,"PUPPY.",6) == 0) return(1);
 	if ((stat(name,&st) == 0) && !S_ISREG(st.st_mode)) return(1);
 	return(0);
@@ -140,7 +181,86 @@ void close_up(void)
 
 static FILE *lcon;		/* where sysop messages go, or NULL */
 
-#ifdef PUP_SERIAL
+#if defined(PUP_SERIAL) && defined(_WIN32)
+
+static HANDLE con_in = INVALID_HANDLE_VALUE;
+static DWORD con_mode;
+static int con_saved;
+
+void lcon_restore(void)
+{
+	if (con_saved) {
+		SetConsoleMode(con_in, con_mode);
+		con_saved= 0;
+	}
+}
+
+/* The sysop's console is the console window Puppy runs in. Turn off
+line input, echo and Control-C handling: Pup wants the keys. */
+
+void lcon_init(const char *logfile)
+{
+	(void) logfile;
+	lcon= stdout;
+	setvbuf(stdout, NULL, _IONBF, 0);
+	_setmode(_fileno(stdout), _O_BINARY);	/* we send CR LF ourselves */
+
+	con_in= GetStdHandle(STD_INPUT_HANDLE);
+	if ((con_in != INVALID_HANDLE_VALUE) && GetConsoleMode(con_in, &con_mode)) {
+		con_saved= 1;
+		atexit(lcon_restore);
+		SetConsoleMode(con_in, con_mode &
+			~(ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT));
+	}
+}
+
+int lcon_fd(void)
+{
+	return(-1);
+}
+
+/* If a key is hit, return the key, else 0. */
+
+char keyhit(void)
+{
+	int c;
+
+	if (! _kbhit()) return(0);
+	c= _getch();
+	if ((c == 0) || (c == 0xe0)) {		/* function/arrow key */
+		_getch();			/* (ignore it) */
+		return(0);
+	}
+	return((char) c);
+}
+
+/* Wait up to ms milliseconds for a local key. */
+
+int kbd_wait(long ms)
+{
+	DWORD start= GetTickCount();
+
+	while (! _kbhit()) {
+		if ((long) (GetTickCount() - start) >= ms) return(0);
+		Sleep(10);
+	}
+	return(1);
+}
+
+int lconin(void)
+{
+	char c;
+
+	while (!(c= keyhit())) kbd_wait(1000);
+	return((unsigned char) c);
+}
+
+void lconout(char c)
+{
+	putchar(c);
+}
+
+#elif defined(PUP_SERIAL)
 
 static int kbd_fd = -1;		/* local keyboard, or -1 if none */
 static int tios_saved;
@@ -219,7 +339,7 @@ int kbd_wait(long ms)
 	struct pollfd p;
 
 	if (kbd_fd == -1) {
-		usleep((useconds_t) ms * 1000);
+		msleep(ms);
 		return(0);
 	}
 	p.fd= kbd_fd; p.events= POLLIN; p.revents= 0;
@@ -279,7 +399,7 @@ char keyhit(void)
 
 int kbd_wait(long ms)
 {
-	usleep((useconds_t) ms * 1000);
+	msleep(ms);
 	return(0);
 }
 

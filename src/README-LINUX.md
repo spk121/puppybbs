@@ -84,5 +84,6 @@ versions. On telnet the transfer is 8-bit clean with IAC escaping.
 * Filenames sent by callers are checked: Puppy refuses paths, `..`,
   device names, `PUPPY.*` and `FILES.PUP`. Files are matched without
   regard to upper/lower case, the way MSDOS matched them.
-* The Windows project files (`puppybbs.vcxproj`, `puppy.mak`) are not
-  kept up to date. The driver is for Linux/POSIX only.
+* For Windows, see `README-WINDOWS.md`. The Linux driver is `driver.c`;
+  the Windows one is `driver-win32.c`. The telnet code (`telnet.c`) and
+  everything above the driver are shared.

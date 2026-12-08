@@ -1,13 +1,28 @@
+#ifdef _WIN32
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>		/* (must come before puppy.h) */
+#include <io.h>
+#include <sys/utime.h>
+#else
 #define _DEFAULT_SOURCE 1
 #define _GNU_SOURCE 1		/* FNM_CASEFOLD */
 #include <dirent.h>
 #include <fnmatch.h>
+#include <sys/time.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
-#include <sys/time.h>
 #include "ms-asm.h"
 
 /*
@@ -98,94 +113,129 @@ first" and "find next" calls. pathname may contain the usual * and ?
 wildcards in the file name part; matching ignores case, like MSDOS did.
 Only regular files whose names fit the 8.3-ish 12 character name field
 are returned. n is 0 for the first call, then 1, 2 ... for the rest.
-Returns 1 if a file was found (xfbuf filled in), else 0. */
+Returns 1 if a file was found (xfbuf filled in), else 0.
 
-static char **found;		/* names from the last search */
+The matches are all collected on the n == 0 call. */
+
+struct found {
+	char name[13];
+	long size;
+	uint16_t time, date;
+};
+
+static struct found *found;	/* files from the last search */
 static int nfound;
-static char found_dir[256];
 
-static int cmpstr(const void *a, const void *b)
+static int cmpfound(const void *a, const void *b)
 {
-	return strcmp(*(char * const *) a, *(char * const *) b);
+	return strcmp(((const struct found *) a)->name, ((const struct found *) b)->name);
 }
+
+static void add_found(const char *name, long size, uint16_t date, uint16_t time)
+{
+	struct found *nf;
+
+	nf = realloc(found, sizeof(struct found) * (size_t) (nfound + 1));
+	if (nf == NULL) return;
+	found = nf;
+	strcpy(found[nfound].name, name);	/* (checked <= 12 chars) */
+	found[nfound].size = size;
+	found[nfound].date = date;
+	found[nfound].time = time;
+	nfound++;
+}
+
+#ifdef _WIN32
+
+static void search(char *pathname)
+{
+	WIN32_FIND_DATAA fd;
+	HANDLE h;
+	FILETIME local;
+	WORD d, t;
+
+	h = FindFirstFileA(pathname, &fd);	/* Windows does the wildcards */
+	if (h == INVALID_HANDLE_VALUE) return;
+	do {
+		if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE))
+			continue;
+		if ((fd.cFileName[0] == '.') || (strlen(fd.cFileName) > 12)) continue;
+		d = t = 0;
+		FileTimeToLocalFileTime(&fd.ftLastWriteTime, &local);
+		FileTimeToDosDateTime(&local, &d, &t);
+		add_found(fd.cFileName, (long) fd.nFileSizeLow, d, t);
+	} while (FindNextFileA(h, &fd));
+	FindClose(h);
+}
+
+#else
+
+static void search(char *pathname)
+{
+	char dir[256], path[512];
+	const char *pattern;
+	const char *slash;
+	struct dirent *de;
+	struct stat st;
+	struct tm *tt;
+	DIR *d;
+
+	slash = strrchr(pathname, '/');
+	if (slash) {
+		size_t len = (size_t) (slash - pathname) + 1;
+		if (len >= sizeof(dir)) return;
+		memcpy(dir, pathname, len);
+		dir[len] = '\0';
+		pattern = slash + 1;
+	} else {
+		dir[0] = '\0';
+		pattern = pathname;
+	}
+
+	d = opendir(*dir ? dir : ".");
+	if (d == NULL) return;
+	while ((de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.') continue;
+		if (strlen(de->d_name) > 12) continue;
+		if (fnmatch(pattern, de->d_name, FNM_CASEFOLD) != 0) continue;
+		snprintf(path, sizeof(path), "%s%s", dir, de->d_name);
+		if ((stat(path, &st) != 0) || !S_ISREG(st.st_mode)) continue;
+		tt = localtime(&st.st_mtime);
+		add_found(de->d_name, (long) st.st_size, dos_date(tt), dos_time(tt));
+	}
+	closedir(d);
+}
+
+#endif
 
 int _find(char *pathname, int n, struct _xfbuf *xfbuf)
 {
-	char path[512];
-	struct stat st;
-	struct tm *tt;
-
 	if (n == 0) {
-		char pattern[256];
-		const char *slash;
-		DIR *d;
-		struct dirent *de;
-		int i;
-
-		for (i = 0; i < nfound; i++) free(found[i]);
 		free(found);
 		found = NULL;
 		nfound = 0;
-
-		slash = strrchr(pathname, '/');
-		if (slash) {
-			size_t len = (size_t) (slash - pathname) + 1;
-			if (len >= sizeof(found_dir)) return 0;
-			memcpy(found_dir, pathname, len);
-			found_dir[len] = '\0';
-			slash++;
-		} else {
-			found_dir[0] = '\0';
-			slash = pathname;
-		}
-		if (strlen(slash) >= sizeof(pattern)) return 0;
-		strcpy(pattern, slash);
-
-		d = opendir(*found_dir ? found_dir : ".");
-		if (d == NULL) return 0;
-		while ((de = readdir(d)) != NULL) {
-			char **nf;
-			if (de->d_name[0] == '.') continue;
-			if (strlen(de->d_name) > 12) continue;
-			if (fnmatch(pattern, de->d_name, FNM_CASEFOLD) != 0) continue;
-			snprintf(path, sizeof(path), "%s%s", found_dir, de->d_name);
-			if ((stat(path, &st) != 0) || !S_ISREG(st.st_mode)) continue;
-			nf = realloc(found, sizeof(char *) * (size_t) (nfound + 1));
-			if (nf == NULL) break;
-			found = nf;
-			found[nfound++] = strdup(de->d_name);
-		}
-		closedir(d);
-		if (nfound > 1) qsort(found, (size_t) nfound, sizeof(char *), cmpstr);
+		search(pathname);
+		if (nfound > 1) qsort(found, (size_t) nfound, sizeof(struct found), cmpfound);
 	}
-
-	if ((n < 0) || (n >= nfound) || (found[n] == NULL)) return 0;
-	snprintf(path, sizeof(path), "%s%s", found_dir, found[n]);
-	if (stat(path, &st) != 0) return 0;
+	if ((n < 0) || (n >= nfound)) return 0;
 
 	memset(xfbuf->x, 0, sizeof(xfbuf->x));
-	xfbuf->fsize = (long) st.st_size;
-	tt = localtime(&st.st_mtime);
-	xfbuf->time = dos_time(tt);
-	xfbuf->date = dos_date(tt);
-	strncpy(xfbuf->name, found[n], sizeof(xfbuf->name) - 1);
-	xfbuf->name[sizeof(xfbuf->name) - 1] = '\0';
+	xfbuf->fsize = found[n].size;
+	xfbuf->time = found[n].time;
+	xfbuf->date = found[n].date;
+	strcpy(xfbuf->name, found[n].name);
 	return 1;
 }
 
 /* As far as I can tell, this sets (if op = 1) or gets
- * if (op = 0) the timestamp on the file given by HANDLE,
+ * if (op = 0) the timestamp on the open file f,
  * where time is given as a 4-byte of 16-bit MS-DOS time
  * and 16-bit MS-DOS date.
- *
+ * 
  * It is used in xmodem.c to preserve the creation date
  * of files received via TELINK.
  * */
-#ifdef _WIN32
-int _filetime(int op, HANDLE handle, uint16_t *timedat)
-#else
-int _filetime(int op, int handle, uint16_t *timedat)
-#endif
+int _filetime(int op, int f, uint16_t *timedat)
 {
 	if (op == 1)
 	{
@@ -202,19 +252,13 @@ int _filetime(int op, int handle, uint16_t *timedat)
 		brokentime.tm_year = (timedat[1] >> 9) + 80;
 		brokentime.tm_isdst = -1;
 		timestamp = mktime(&brokentime);
+		if (timestamp == (time_t) -1) return 0;
 #ifdef _WIN32
 		{
-		SYSTEMTIME systime;
-		FILETIME win32time;
-		systime.wYear = brokentime.tm_year + 1900;
-		systime.wMonth = brokentime.tm_mon + 1;
-		systime.wDay = brokentime.tm_mday;
-		systime.wHour = brokentime.tm_hour;
-		systime.wMinute = brokentime.tm_min;
-		systime.wSecond = brokentime.tm_sec;
-		systime.wMilliseconds = 0;
-		SystemTimeToFileTime(&systime, &win32time);
-		return SetFileTime(handle, &win32time, &win32time, &win32time);
+		struct _utimbuf ut;
+		ut.actime = timestamp;
+		ut.modtime = timestamp;
+		_futime(f, &ut);
 		}
 #else
 		{
@@ -223,7 +267,7 @@ int _filetime(int op, int handle, uint16_t *timedat)
 		TVP[0].tv_usec = 0;
 		TVP[1].tv_sec = timestamp;
 		TVP[1].tv_usec = 0;
-		futimes(handle, TVP);
+		futimes(f, TVP);
 		}
 #endif
 		return 1;

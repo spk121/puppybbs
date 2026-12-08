@@ -7,7 +7,8 @@
 	Puppy can be built one of two ways, picked at compile time:
 
 	PUP_SERIAL	The classic dial-up BBS. Talks to a Hayes compatible
-			modem on a serial port (/dev/ttyS0, /dev/ttyUSB0 ...),
+			modem on a serial port (/dev/ttyS0, /dev/ttyUSB0 ...,
+			or COM1, COM2 ... on Windows),
 			watches Carrier Detect, drops DTR to hang up, and
 			answers the phone when it RINGs. The sysop console is
 			the terminal Puppy was started from.
@@ -21,7 +22,9 @@
 			a socket.
 
 	The upper layers (modemio.c and up) are the same for both; they only
-	use the functions declared here.
+	use the functions declared here. driver.c implements them for Linux,
+	driver-win32.c for Windows (where the network version runs its
+	telnet listener with a thread per caller instead of fork()).
 */
 
 #if !defined(PUP_SERIAL) && !defined(PUP_NET)
@@ -88,6 +91,12 @@ extern int serial_rtscts;	/* -f option, RTS/CTS flow control */
 #endif
 
 #ifdef PUP_NET
+#ifdef _WIN32
+void net_session_sock(uintptr_t sock, int telnet); /* caller on a socket */
+void net_session_stdio(int telnet);	/* caller on stdin/stdout */
+void net_end(void);		/* clean up after a caller */
+#else
 void net_session(int infd, int outfd, int telnet); /* attach caller */
+#endif
 void discon(void);		/* close the connection */
 #endif

@@ -4,14 +4,38 @@
 	provide, and thin wrappers around the POSIX (or Win32) file API.
 */
 #ifdef _WIN32
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
+#ifndef _CRT_NONSTDC_NO_DEPRECATE
+#define _CRT_NONSTDC_NO_DEPRECATE
+#endif
+#include <io.h>
+#include <string.h>
 #else
 #include <unistd.h>
+#include <strings.h>
 #endif
 #include <fcntl.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <stdint.h>
+
+#ifdef _WIN32
+#define strcasecmp _stricmp
+#define strncasecmp _strnicmp
+#if defined(_MSC_VER) && !defined(__cplusplus)
+#define inline __inline
+#endif
+#endif
+
+/* Sleep for ms milliseconds. */
+void msleep(long ms);
+
+/* getopt(), which Windows doesn't have. */
+extern char *pup_optarg;
+extern int pup_optind;
+int pup_getopt(int argc, char **argv, const char *opts);
 
 /* Lattice's "allocate all of memory" allocator. */
 int allmem(void);

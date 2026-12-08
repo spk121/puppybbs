@@ -1,17 +1,36 @@
+#ifdef _WIN32
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>		/* (these must come before puppy.h) */
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <direct.h>
+#include <io.h>
+#include <process.h>
+#else
 #define _DEFAULT_SOURCE 1
-#include <errno.h>
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <unistd.h>
 #include <sys/file.h>
-#include <sys/stat.h>
 #ifdef PUP_NET
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #endif
+#endif
+#include <errno.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
 #include "ascii.h"
 #include "compat.h"
 #include "driver.h"		/* MSDOS */
@@ -71,7 +90,11 @@ static void banner(void)
 	lprintf("Tom Jennings, 164 Shipley\r\n");
 	lprintf("San Francisco CA 94107 USA\r\n");
 	lprintf("(k) all rights reversed\r\n");
-#ifdef PUP_SERIAL
+#if defined(_WIN32) && defined(PUP_SERIAL)
+	lprintf("Windows serial/modem version\r\n");
+#elif defined(_WIN32)
+	lprintf("Windows network (telnet) version\r\n");
+#elif defined(PUP_SERIAL)
 	lprintf("Linux serial/modem version\r\n");
 #else
 	lprintf("Linux network (ssh/telnet) version\r\n");
@@ -153,6 +176,43 @@ static void setup_memory(void)
 /* Pup is a one line BBS; only one caller at a time can use the data
 files. Both versions lock PUPPY.SYS while a caller is on. */
 
+#ifdef _WIN32
+
+/* Windows byte range locks are mandatory, so lock a byte far past the
+end of the file; reading and writing PUPPY.SYS isn't affected. */
+
+static HANDLE lock_h = INVALID_HANDLE_VALUE;
+static OVERLAPPED lock_ov;
+
+static int session_lock(void)
+{
+	lock_h= CreateFileA("PUPPY.SYS", GENERIC_READ,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		NULL, OPEN_EXISTING, 0, NULL);
+	if (lock_h == INVALID_HANDLE_VALUE) return(1);	/* oh well */
+	memset(&lock_ov, 0, sizeof(lock_ov));
+	lock_ov.Offset= 0xfffffff0;
+	lock_ov.OffsetHigh= 0x7fffffff;
+	if (! LockFileEx(lock_h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+	    0, 1, 0, &lock_ov)) {
+		CloseHandle(lock_h);
+		lock_h= INVALID_HANDLE_VALUE;
+		return(0);
+	}
+	return(1);
+}
+
+static void session_unlock(void)
+{
+	if (lock_h != INVALID_HANDLE_VALUE) {
+		UnlockFileEx(lock_h, 0, 1, 0, &lock_ov);
+		CloseHandle(lock_h);
+		lock_h= INVALID_HANDLE_VALUE;
+	}
+}
+
+#else
+
 static int lock_fd = -1;
 
 static int session_lock(void)
@@ -175,6 +235,8 @@ static void session_unlock(void)
 		lock_fd= -1;
 	}
 }
+
+#endif
 
 /* Raw string to the caller, for before anyone logged in. */
 
@@ -213,7 +275,11 @@ static void usage(const char *prog)
 	fprintf(stderr,
 		"usage: %s [-d device] [-f]\n"
 		"  -d device  serial port the modem is on (default: PUP.SET\n"
+#ifdef _WIN32
+		"             serial-device, else COM<io-port + 1>)\n"
+#else
 		"             serial-device, else /dev/ttyS<io-port>)\n"
+#endif
 		"  -f         use RTS/CTS hardware flow control\n"
 		"Run it in the directory with PUPPY.SYS (see set-pup).\n", prog);
 	exit(1);
@@ -226,10 +292,10 @@ int main(int argc, char **argv)
 	FLAG rdymsg;		/* 1 == we announced "waiting ... " */
 	FLAG mdmmsg;		/* 1 == we initialized the modem */
 
-	while ((i= getopt(argc, argv, "d:fh")) != -1) {
+	while ((i= pup_getopt(argc, argv, "d:fh")) != -1) {
 		switch (i) {
 			case 'd':
-				strncpy(serial_device, optarg, SS - 1);
+				strncpy(serial_device, pup_optarg, SS - 1);
 				break;
 			case 'f': serial_rtscts= 1; break;
 			default: usage(argv[0]);
@@ -329,11 +395,10 @@ during the signon process, it drops into Incoming Mail. */
 /*  The ssh / telnet BBS                                              */
 /* ================================================================== */
 
-/* Handle one caller on the given file descriptors. */
+/* Handle one caller, already attached with net_session...(). */
 
-static int net_caller(int infd, int outfd, int telnet)
+static int caller_body(void)
 {
-	net_session(infd, outfd, telnet);
 	if (! session_lock()) {
 		lprintf("Pup says: \"Busy, turned a caller away\"\r\n");
 		line_puts("\r\nPup says: \"Somebody else is on right now. Try again later!\"\r\n");
@@ -347,6 +412,16 @@ static int net_caller(int infd, int outfd, int telnet)
 	discon();
 	session_unlock();
 	return(doscode);
+}
+
+#ifndef _WIN32
+
+/* Handle one caller on the given file descriptors. */
+
+static int net_caller(int infd, int outfd, int telnet)
+{
+	net_session(infd, outfd, telnet);
+	return(caller_body());
 }
 
 /* Make a listening socket from the first address of the given family
@@ -444,12 +519,140 @@ static int net_listen(char *spec, int telnet)
 	}
 }
 
+#endif /* !_WIN32 */
+
+#ifdef _WIN32
+/* Built-in telnet server, Windows style: no fork(), so each caller gets
+a thread. Pup is a one line BBS, so there's only ever one caller thread;
+while it runs, the main thread tells other callers the line is busy. */
+
+static volatile LONG session_active;	/* 1 == a caller is on */
+static int listen_telnet;
+
+static unsigned __stdcall caller_thread(void *arg)
+{
+	net_session_sock((uintptr_t) arg, listen_telnet);
+	caller_body();
+	net_end();
+	InterlockedExchange(&session_active, 0);
+	return(0);
+}
+
+static void busy(SOCKET c)
+{
+	static const char msg[] =
+		"\r\nPup says: \"Somebody else is on right now. Try again later!\"\r\n";
+
+	send(c, msg, (int) sizeof(msg) - 1, 0);
+	shutdown(c, SD_BOTH);
+	closesocket(c);
+}
+
+static SOCKET try_listen(struct addrinfo *res, int family, int dual)
+{
+	struct addrinfo *ai;
+	BOOL on = TRUE;
+	DWORD off = 0;
+	SOCKET s;
+
+	for (ai= res; ai; ai= ai->ai_next) {
+		if (family && (ai->ai_family != family)) continue;
+		s= socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+		if (s == INVALID_SOCKET) continue;
+		setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *) &on, sizeof(on));
+		if (dual && (ai->ai_family == AF_INET6))	/* IPv4 too */
+			setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *) &off, sizeof(off));
+		if ((bind(s, ai->ai_addr, (int) ai->ai_addrlen) == 0) && (listen(s, 8) == 0))
+			return(s);
+		closesocket(s);
+	}
+	return(INVALID_SOCKET);
+}
+
+static int net_listen(char *spec, int telnet)
+{
+	struct addrinfo hints, *res;
+	char *host, *port;
+	SOCKET s = INVALID_SOCKET;
+	int err;
+
+	port= strrchr(spec, ':');
+	if (port) {
+		*port++= '\0';
+		host= spec;
+		if (*host == '[') {		/* [ipv6]:port */
+			host++;
+			if (*host && (host[strlen(host) - 1] == ']'))
+				host[strlen(host) - 1]= '\0';
+		}
+		if (*host == '\0') host= NULL;
+	} else {
+		port= spec;
+		host= NULL;
+	}
+
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family= AF_UNSPEC;
+	hints.ai_socktype= SOCK_STREAM;
+	hints.ai_flags= AI_PASSIVE;
+	err= getaddrinfo(host, port, &hints, &res);
+	if (err) {
+		fprintf(stderr, "Can't listen on %s: error %d\n", port, err);
+		return(1);
+	}
+	if (host == NULL) s= try_listen(res, AF_INET6, 1);	/* v4 and v6 */
+	if (s == INVALID_SOCKET) s= try_listen(res, 0, 0);
+	freeaddrinfo(res);
+	if (s == INVALID_SOCKET) {
+		fprintf(stderr, "Can't listen on port %s: error %d\n", port, WSAGetLastError());
+		return(1);
+	}
+
+	listen_telnet= telnet;
+	lprintf("Pup says: \"Waiting for callers on port %s\"\r\n", port);
+
+	while (1) {
+		struct sockaddr_storage sa;
+		int salen = sizeof(sa);
+		char who[NI_MAXHOST];
+		uintptr_t th;
+		SOCKET c;
+
+		c= accept(s, (struct sockaddr *) &sa, &salen);
+		if (c == INVALID_SOCKET) {
+			lprintf("accept: error %d\r\n", WSAGetLastError());
+			Sleep(1000);
+			continue;
+		}
+		if (getnameinfo((struct sockaddr *) &sa, salen, who, sizeof(who),
+		    NULL, 0, NI_NUMERICHOST) != 0) strcpy(who, "?");
+		lprintf("Pup says: \"Call from %s\"\r\n", who);
+
+		if (InterlockedCompareExchange(&session_active, 1, 0) != 0) {
+			lprintf("Pup says: \"Busy, turned a caller away\"\r\n");
+			busy(c);
+			continue;
+		}
+		th= _beginthreadex(NULL, 0, caller_thread, (void *) (uintptr_t) c, 0, NULL);
+		if (th == 0) {
+			lprintf("Can't start a thread for the caller\r\n");
+			InterlockedExchange(&session_active, 0);
+			busy(c);
+		} else CloseHandle((HANDLE) th);
+	}
+}
+#endif /* _WIN32 */
+
 static void usage(const char *prog)
 {
 	fprintf(stderr,
 		"usage: %s [-C dir] [-L logfile] [-T|-R] [-l [host:]port]\n"
 		"  Without -l, the caller is on stdin/stdout: use it as an ssh\n"
+#ifdef _WIN32
+		"  ForceCommand, or run it in a console window.\n"
+#else
 		"  ForceCommand or login shell, or from inetd/xinetd/systemd.\n"
+#endif
 		"  -l port    run a telnet server on this port\n"
 		"  -C dir     the BBS directory (where PUPPY.SYS is)\n"
 		"  -L file    sysop log file (\"-\" is stdout; default with -l)\n"
@@ -465,20 +668,32 @@ int main(int argc, char **argv)
 	char *logfile = NULL;
 	char *dir = NULL;
 	int telnet = -1;		/* -1 == guess */
-	struct stat st;
 	int i;
+#ifdef _WIN32
+	WSADATA wsa;
+#else
+	struct stat st;
+#endif
 
-	while ((i= getopt(argc, argv, "C:L:TRl:h")) != -1) {
+	while ((i= pup_getopt(argc, argv, "C:L:TRl:h")) != -1) {
 		switch (i) {
-			case 'C': dir= optarg; break;
-			case 'L': logfile= optarg; break;
+			case 'C': dir= pup_optarg; break;
+			case 'L': logfile= pup_optarg; break;
 			case 'T': telnet= 1; break;
 			case 'R': telnet= 0; break;
-			case 'l': listen_on= optarg; break;
+			case 'l': listen_on= pup_optarg; break;
 			default: usage(argv[0]);
 		}
 	}
+#ifdef _WIN32
+	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+		fprintf(stderr, "Can't start Winsock\n");
+		exit(1);
+	}
+	if (dir && (_chdir(dir) == -1)) {
+#else
 	if (dir && (chdir(dir) == -1)) {
+#endif
 		fprintf(stderr, "Can't change to %s: %s\n", dir, strerror(errno));
 		exit(1);
 	}
@@ -495,11 +710,20 @@ int main(int argc, char **argv)
 		exit(net_listen(listen_on, telnet));
 	}
 
+#ifdef _WIN32
+	/* The caller is on stdin/stdout (a console or pipes). */
+	if (telnet == -1) telnet= 0;
+	net_session_stdio(telnet);
+	i= caller_body();
+	net_end();
+	exit(i);
+#else
 	/* The caller is on stdin/stdout. If it's a socket (inetd etc)
 	assume telnet; if it's a terminal (ssh) or pipe, don't. */
 	if (telnet == -1)
 		telnet= (fstat(STDIN_FILENO, &st) == 0) && S_ISSOCK(st.st_mode);
 	exit(net_caller(STDIN_FILENO, STDOUT_FILENO, telnet));
+#endif
 }
 
 #endif /* PUP_NET */

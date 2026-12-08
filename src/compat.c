@@ -1,10 +1,21 @@
 #ifdef _WIN32
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include <io.h>
 #include <errno.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #else
+#define _DEFAULT_SOURCE 1
+#include <time.h>
 #include <unistd.h>
 #endif
 #include <ctype.h>
@@ -104,7 +115,7 @@ int xclose(int filedes)
 int xcreat(const char *filename, int mode)
 {
 #ifdef _WIN32
-	return track(_creat(filename, mode));
+	return track(_open(filename, _O_CREAT | _O_TRUNC | _O_WRONLY | _O_BINARY, mode));
 #else
 	return track(creat(filename, (mode_t) mode));
 #endif
@@ -190,4 +201,64 @@ long xseek(int filedes, long offset, int origin)
 #else
 	return (long) lseek(filedes, (off_t) offset, origin);
 #endif
+}
+
+/* Sleep for ms milliseconds. */
+
+void msleep(long ms)
+{
+	if (ms <= 0) return;
+#ifdef _WIN32
+	Sleep((DWORD) ms);
+#else
+	{
+	struct timespec ts;
+	ts.tv_sec = ms / 1000L;
+	ts.tv_nsec = (ms % 1000L) * 1000000L;
+	while ((nanosleep(&ts, &ts) == -1) && (ts.tv_sec || ts.tv_nsec));
+	}
+#endif
+}
+
+/* A small getopt(): single letter options, "x:" takes an argument,
+stops at the first non-option or "--". */
+
+char *pup_optarg;
+int pup_optind = 1;
+
+int pup_getopt(int argc, char **argv, const char *opts)
+{
+	static int pos = 1;		/* position within argv[pup_optind] */
+	const char *o;
+	char *arg;
+	int c;
+
+	pup_optarg = NULL;
+	if (pup_optind >= argc) return -1;
+	arg = argv[pup_optind];
+	if (pos == 1) {
+		if ((arg[0] != '-') || (arg[1] == '\0')) return -1;
+		if (strcmp(arg, "--") == 0) {
+			pup_optind++;
+			return -1;
+		}
+	}
+	c = (unsigned char) arg[pos++];
+	o = strchr(opts, c);
+	if ((o == NULL) || (c == ':')) {
+		if (arg[pos] == '\0') { pup_optind++; pos = 1; }
+		return '?';
+	}
+	if (o[1] == ':') {			/* takes an argument */
+		if (arg[pos] != '\0') pup_optarg = &arg[pos];
+		else if (pup_optind + 1 < argc) pup_optarg = argv[++pup_optind];
+		else {
+			pup_optind++; pos = 1;
+			return '?';
+		}
+		pup_optind++; pos = 1;
+	} else if (arg[pos] == '\0') {
+		pup_optind++; pos = 1;
+	}
+	return c;
 }
